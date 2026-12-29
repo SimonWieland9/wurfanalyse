@@ -31,7 +31,7 @@ Danach <http://localhost:8000> öffnen, ein Video wählen, den Regler kurz vor d
 
 ## Genauigkeit
 
-Die Werte sind nicht mit Radar oder Lichtschranke verglichen. Der Massstab kommt beim Speer aus der Speerlänge, beim Ball aus der Körpergrösse. Die geschätzte Weite ist ohne eingetragene Weiten nur ein Richtwert. Steht die Kamera stark schräg zum Wurf, zeigt die Seite kein Tempo an.
+Die Werte sind nicht mit Radar oder Lichtschranke verglichen. Der Massstab kommt beim Speer aus der Speerlänge, beim Ball aus der Körpergrösse. Knie- und Rumpfwinkel stammen aus der Körpererkennung und können um mehrere Grad danebenliegen. Die geschätzte Weite ist ohne eingetragene Weiten nur ein Richtwert. Steht die Kamera stark schräg zum Wurf, zeigt die Seite kein Tempo an.
 
 ## Aufbau
 
@@ -40,7 +40,8 @@ Die Werte sind nicht mit Radar oder Lichtschranke verglichen. Der Massstab kommt
 | `core.js` | Rechenkern ohne Abhängigkeiten: Kamerabewegung, Neigung, Speer, Ball, Flugbahn, Kennwerte |
 | `ablauf.js` | Video einlesen, Person finden und verfolgen |
 | `app.js` | Oberfläche, Korrektur von Hand, Wurfliste |
-| `modell/`, `rt/` | Erkennungsmodelle und Laufzeit |
+| `rtm/` | Körpererkennung RTMPose-m und Laufzeit ONNX Runtime Web |
+| `modell/`, `rt/` | Personensuche, Ersatzmodell für den Körper und Laufzeit LiteRT.js |
 
 Gespeicherte Würfe liegen im Speicher des Browsers.
 
@@ -48,4 +49,4 @@ Gespeicherte Würfe liegen im Speicher des Browsers.
 
 © 2026. Alle Rechte vorbehalten. Nur eingeladene Mitarbeitende dieses Repositorys dürfen den Code verwenden und verändern.
 
-Davon ausgenommen sind die mitgelieferten Modelle und Bibliotheken in `modell/` und `rt/`. Für sie gilt Apache-2.0, siehe [lizenzen/DRITTE.md](lizenzen/DRITTE.md).
+Davon ausgenommen sind die mitgelieferten Modelle und Bibliotheken in `modell/`, `rt/` und `rtm/`. Für sie gelten Apache-2.0 oder MIT, siehe [lizenzen/DRITTE.md](lizenzen/DRITTE.md).

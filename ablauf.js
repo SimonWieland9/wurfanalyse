@@ -26,17 +26,19 @@ A.yuv = function (g, W, H) {
 };
 
 /* ---------- Modelle ----------
-   koerper.wasm und person.wasm sind TFLite-Modelle (MediaPipe Pose, Apache-2.0); die Endung sorgt nur dafür, dass sie als Binärdatei ausgeliefert werden. */
-let M = null;
+   person.wasm und koerper.wasm sind TFLite-Modelle (MediaPipe Pose, Apache-2.0), rtm/m26a.wasm und m26b.wasm sind die zwei Hälften von RTMPose-m (ONNX, Apache-2.0); die Endung sorgt nur dafür, dass sie als Binärdatei ausgeliefert werden. */
+let M = null, K = null, blaze = null, base = null; // M: Personensuche, K: RTMPose, blaze: Rückfall, falls RTMPose nicht lädt
 async function bytes(url, on) { const r = await fetch(url); if (!r.ok) throw new Error('MODELL'); const rd = r.body.getReader(), parts = []; let n = 0; for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; on(value.length); } const o = new Uint8Array(n); let k = 0; for (const p of parts) { o.set(p, k); k += p.length; } return o; }
+let L = null; const run = async (m, a, dims) => { const x = new L.Tensor(a, dims), r = await m.run(x), out = []; for (let q of (Array.isArray(r) ? r : Object.values(r))) { const dim = Array.from(q.type?.layout?.dimensions || q.shape || []); if (q.accelerator && q.accelerator !== 'wasm') q = await q.moveTo('wasm'); out.push({ dim, a: Float32Array.from(q.toTypedArray()) }); q.delete(); } try { x.delete(); } catch (e) { } return out; };
+async function rtm(on) { // RTMPose-m (Halpe26) über onnxruntime-web
+  const u = f => new URL('rtm/' + f, base).href, [k, ort] = await Promise.all([import(u('rtmpose.js')), import(u('ort.js'))]); await k.default.load([u('m26a.wasm'), u('m26b.wasm')], { ort, wasm: { mjs: u('ort-wasm.js'), wasm: u('ort-wasm.wasm') }, gpu: true, on }); return k.default;
+}
+async function rueckfall(on) { const m = await L.loadAndCompile(await bytes('modell/koerper.wasm', on), { accelerator: 'wasm' }); blaze = a => run(m, a, [1, 256, 256, 3]); }
 A.models = async function (say) {
-  if (M) return M; let got = 0; const tot = 30.7e6, on = n => { got += n; say('Erkennungsmodell laden', Math.min(.99, got / tot)); };
-  const base = new URL('.', document.currentScriptUrl || location.href).href, [bk, bp, L] = await Promise.all([bytes('modell/koerper.wasm', on), bytes('modell/person.wasm', on), import(new URL('rt/litert.js', base).href)]);
-  await L.loadLiteRt(new URL('rt/', base).href); const run = async (m, a, dims) => { const x = new L.Tensor(a, dims), r = await m.run(x), out = []; for (let q of (Array.isArray(r) ? r : Object.values(r))) { const dim = Array.from(q.type?.layout?.dimensions || q.shape || []); if (q.accelerator && q.accelerator !== 'wasm') q = await q.moveTo('wasm'); out.push({ dim, a: Float32Array.from(q.toTypedArray()) }); q.delete(); } try { x.delete(); } catch (e) { } return out; };
-  const person = await L.loadAndCompile(bp, { accelerator: 'wasm' }), koerper = await L.loadAndCompile(bk, { accelerator: 'wasm' });
-  M = { person: a => run(person, a, [1, 224, 224, 3]), koerper: a => run(koerper, a, [1, 256, 256, 3]), art: 'cpu' };
-  if (navigator.gpu) try { if (await navigator.gpu.requestAdapter()) { const g = await L.loadAndCompile(bk, { accelerator: 'webgpu' }); M.gpu = a => run(g, a, [1, 256, 256, 3]); } } catch (e) { M.gpu = null; }
-  return M;
+  if (M) return M; let got = 0; const tot = 31e6, on = n => { got += n; say('Erkennungsmodell laden', Math.min(.99, got / tot)); }; base = new URL('.', location.href).href; say('Erkennungsmodell laden', 0);
+  const [bp, l, k] = await Promise.all([bytes('modell/person.wasm', on), import(new URL('rt/litert.js', base).href), rtm(on).catch(e => { console.warn('RTMPose nicht verfügbar', e); return null; })]); L = l;
+  await L.loadLiteRt(new URL('rt/', base).href); const person = await L.loadAndCompile(bp, { accelerator: 'wasm' }); K = k; if (!K) { got = 0; await rueckfall(on); }
+  return M = { person: a => run(person, a, [1, 224, 224, 3]), art: K ? 'rtmpose' : 'blazepose' };
 };
 const cut = (() => { const mk = n => { const c = document.createElement('canvas'); c.width = c.height = n; return c.getContext('2d', { willReadFrequently: true }); }, G = {}; return (img, n, cx, cy, s, ang, lo) => { const g = G[n] || (G[n] = mk(n)); g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#000'; g.fillRect(0, 0, n, n); g.imageSmoothingQuality = 'high'; g.translate(n / 2, n / 2); g.scale(n / s, n / s); g.rotate(-ang); g.translate(-cx, -cy); g.drawImage(img, 0, 0); const d = g.getImageData(0, 0, n, n).data, a = new Float32Array(n * n * 3); for (let i = 0, q = 0; i < d.length; i += 4) { a[q++] = lo ? d[i] / 127.5 - 1 : d[i] / 255; a[q++] = lo ? d[i + 1] / 127.5 - 1 : d[i + 1] / 255; a[q++] = lo ? d[i + 2] / 127.5 - 1 : d[i + 2] / 255; } return a; }; })();
 const anchors = (() => { const o = []; for (const [f, n] of [[28, 2], [14, 2], [7, 6]]) for (let y = 0; y < f; y++) for (let x = 0; x < f; x++) for (let k = 0; k < n; k++) o.push([(x + .5) / f, (y + .5) / f]); return o; })(), sig = x => 1 / (1 + Math.exp(-x));
@@ -49,8 +51,9 @@ A.persons = async function (img, W, H) {
   return fin.sort((a, b) => b.h - a.h);
 };
 /* Körperpunkte in einem Ausschnitt */
-A.pose = async function (img, b) {
-  const a = cut(img, 256, b.x, b.y, b.s, b.a, false), r = await (M.useGpu ? M.gpu : M.koerper)(a), L = r.find(q => q.a.length === 195).a, F = r.find(q => q.a.length === 1).a[0], hm = r.find(q => q.a.length === 159744).a, c = Math.cos(b.a) * b.s / 256, s = Math.sin(b.a) * b.s / 256, pts = [];
+A.pose = (img, b) => K ? K.pose(img, b) : A.blaze(img, b);
+A.blaze = async function (img, b) {
+  const a = cut(img, 256, b.x, b.y, b.s, b.a, false), r = await blaze(a), L = r.find(q => q.a.length === 195).a, F = r.find(q => q.a.length === 1).a[0], hm = r.find(q => q.a.length === 159744).a, c = Math.cos(b.a) * b.s / 256, s = Math.sin(b.a) * b.s / 256, pts = [];
   for (let k = 0; k < 39; k++) { let x = L[k * 5], y = L[k * 5 + 1]; const hx = Math.floor(x / 4), hy = Math.floor(y / 4); if (hx >= 0 && hx < 64 && hy >= 0 && hy < 64) { let sw = 0, sx = 0, sy = 0, m = 0; for (let j = Math.max(0, hy - 3); j < Math.min(64, hy + 4); j++) for (let i = Math.max(0, hx - 3); i < Math.min(64, hx + 4); i++) { const w = sig(hm[(j * 64 + i) * 39 + k]); if (w > m) m = w; sw += w; sx += w * i; sy += w * j; } if (m > .5) { x = sx / sw * 4; y = sy / sw * 4; } } x -= 128; y -= 128; pts.push([b.x + c * x - s * y, b.y + s * x + c * y, sig(L[k * 5 + 3])]); }
   const h = pts[33], q = pts[34], d = Math.hypot(q[0] - h[0], q[1] - h[1]); return { pts: pts.slice(0, 33), flag: F, next: { x: h[0], y: h[1], s: 2.5 * d, a: Math.atan2(q[1] - h[1], q[0] - h[0]) + Math.PI / 2 } };
 };
@@ -66,8 +69,9 @@ A.run = async function (vid, o, say) { // o: {tm, roi, kind, height, len, fpsRea
   const cam = J.camera(ms); cam.W = vid.W; cam.H = vid.H; cam.edges = edges; cam.dt = (times[n - 1] - times[0]) / (n - 1);
   // Verfolgung vom angeklickten Bild aus in beide Richtungen
   let seed = 0; mt.forEach((t, i) => { if (Math.abs(t - o.tm) < Math.abs(mt[seed] - o.tm)) seed = i; }); const poses = new Array(n).fill(null); let k = 0;
-  if (M.gpu && M.useGpu === undefined) { const im = await bmp(seed), a = await A.pose(im, o.roi); M.useGpu = true; try { const b = await A.pose(im, o.roi); M.useGpu = b.pts.every((p, q) => q < 11 || Math.hypot(p[0] - a.pts[q][0], p[1] - a.pts[q][1]) < .02 * o.roi.s + 3); } catch (e) { M.useGpu = false; } im.close(); }
-  for (const dir of [1, -1]) { let b = { ...o.roi }, miss = 0; for (let i = dir > 0 ? seed : seed - 1; i >= 0 && i < n; i += dir) { const im = await bmp(i); let r = await A.pose(im, b); if (r.flag < .5) r = await A.pose(im, { ...b, s: b.s * 1.4 }); im.close(); if (r.flag >= .5) { poses[i] = r.pts; miss = 0; const q = r.next; if (isFinite(q.s) && q.s > 40 && q.s < 1.3 * vid.H * (vid.H > vid.W ? 1 : 1) && q.x > 0 && q.x < vid.W) b = q; } else { miss++; b = { ...b, s: Math.min(b.s * 1.05, 900), a: 0 }; if (miss > Math.max(8, .3 * f)) { k += dir > 0 ? n - i - 1 : i; break; } } say('Körper verfolgen', ++k / n); chk(); } }
+  if (K && K.useGpu === undefined) { const im = await bmp(seed); await K.testGpu(im, o.roi); im.close(); }
+  if (K) { const P = await K.track(bmp, n, seed, o.roi, (o.fpsReal || f), async p => { say('Körper verfolgen', Math.min(1, p)); chk(); await pause(); }); P.forEach((p, i) => { poses[i] = p; }); }
+  else for (const dir of [1, -1]) { let b = { ...o.roi }, miss = 0; for (let i = dir > 0 ? seed : seed - 1; i >= 0 && i < n; i += dir) { const im = await bmp(i); let r = await A.pose(im, b); if (r.flag < .5) r = await A.pose(im, { ...b, s: b.s * 1.4 }); im.close(); if (r.flag >= .5) { poses[i] = r.pts; miss = 0; const q = r.next; if (isFinite(q.s) && q.s > 40 && q.s < 1.3 * vid.H * (vid.H > vid.W ? 1 : 1) && q.x > 0 && q.x < vid.W) b = q; } else { miss++; b = { ...b, s: Math.min(b.s * 1.05, 900), a: 0 }; if (miss > Math.max(8, .3 * f)) { k += dir > 0 ? n - i - 1 : i; break; } } say('Körper verfolgen', ++k / n); chk(); } }
   // Sprünge verwerfen: Ausschnitt aus den guten Nachbarbildern neu setzen, sonst Lücke überbrücken
   const fill = []; { let bad = J.slips(poses, times, cam, o.height); const roiOf = p => { const m = (a, b) => [(p[a][0] + p[b][0]) / 2, (p[a][1] + p[b][1]) / 2], h = m(23, 24), s = m(11, 12), l = Math.hypot(s[0] - h[0], s[1] - h[1]); return { x: h[0], y: h[1], l, a: Math.atan2(s[1] - h[1], s[0] - h[0]) + Math.PI / 2 }; };
     for (let r = 0; r < 2 && bad.size; r++) { const again = J.slips(poses, times, cam, o.height, bad); for (const i of [...bad.keys()]) if (!again.has(i)) bad.delete(i); for (const [i, w] of again) bad.set(i, w); }
