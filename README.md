@@ -42,7 +42,9 @@ Die Werte sind nicht mit Radar oder Lichtschranke verglichen. Der Massstab kommt
 | Datei | Aufgabe |
 |---|---|
 | `core.js` | Rechenkern ohne Abhängigkeiten: Kamerabewegung, Neigung, Speer, Ball, Flugbahn, Kennwerte |
-| `ablauf.js` | Video einlesen, Person finden und verfolgen |
+| `ablauf.js` | Ablauf der Analyse, Person finden und verfolgen |
+| `film.js` | Bilder der Reihe nach aus MP4 und MOV lesen (WebCodecs), sonst springt die Seite im Video |
+| `bild-arbeiter.js`, `rtm/arbeiter.js` | Bildverarbeitung und Körpererkennung auf mehreren Prozessorkernen |
 | `app.js` | Oberfläche, Korrektur von Hand, Wurfliste |
 | `rtm/` | Körpererkennung RTMPose-m und Laufzeit ONNX Runtime Web |
 | `modell/`, `rt/` | Personensuche, Ersatzmodell für den Körper und Laufzeit LiteRT.js |
