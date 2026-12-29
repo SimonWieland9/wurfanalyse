@@ -41,6 +41,12 @@ function shrink(y, w, h, W) { // auf Breite W (Flächenmittel ganzzahlig)
   return { w: nw, h: nh, d: o, k };
 }
 function down(p) { const w = p.w >> 1, h = p.h >> 1, o = new Float32Array(w * h); for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = 2 * j * p.w + 2 * i; o[j * w + i] = (p.d[q] + p.d[q + 1] + p.d[q + p.w] + p.d[q + p.w + 1]) / 4; } return { w, h, d: o }; }
+J.yuv = function (d, W, H) { // RGBA → Helligkeit und Farbe
+  const n = W * H, y = new Uint8Array(n), w2 = W >> 1, h2 = H >> 1, u = new Uint8Array(w2 * h2), v = new Uint8Array(w2 * h2);
+  for (let i = 0, p = 0; i < n; i++, p += 4) y[i] = (d[p] * 77 + d[p + 1] * 150 + d[p + 2] * 29) >> 8;
+  for (let j = 0; j < h2; j++) for (let i = 0; i < w2; i++) { const p = (j * 2 * W + i * 2) * 4, q = p + W * 4, r = d[p] + d[p + 4] + d[q] + d[q + 4], gg = d[p + 1] + d[p + 5] + d[q + 1] + d[q + 5], b = d[p + 2] + d[p + 6] + d[q + 2] + d[q + 6]; u[j * w2 + i] = 128 + ((-43 * r - 85 * gg + 128 * b) >> 10); v[j * w2 + i] = 128 + ((128 * r - 107 * gg - 21 * b) >> 10); }
+  return { w: W, h: H, y, u, v };
+};
 J.pyramid = function (img) { const a = [shrink(img.y, img.w, img.h, 640)]; while (a.length < 4 && a[a.length - 1].w > 60) a.push(down(a[a.length - 1])); return a; };
 function corners(p, box) {
   const { w, h, d } = p, C = 18, out = [];
@@ -211,31 +217,36 @@ J.foreground = function (frames, G, t, gaps, roi, k = 1) { // k: Rasterweite in 
   const n = src.length, D = new Int16Array(W * H), U = new Int16Array(W2 * H2), V = new Int16Array(W2 * H2);
   const T = src.map(q => mul(inv(G[q]), G[t])), a = new Int16Array(n), bu = new Int16Array(n), bv = new Int16Array(n);
   const med = (r, c) => { for (let i = 1; i < c; i++) { const v = r[i]; let j = i - 1; while (j >= 0 && r[j] > v) { r[j + 1] = r[j]; j--; } r[j + 1] = v; } return c % 2 ? r[c >> 1] : (r[(c >> 1) - 1] + r[c >> 1]) >> 1; };
-  // Abbildung zeilenweise: an beiden Enden exakt, dazwischen in Stücken linear
-  const cell = 16, nx = Math.ceil(W / cell) + 1, PX = src.map(() => new Float32Array(nx)), PY = src.map(() => new Float32Array(nx)), Y8 = src.map(q => frames[q].y);
-  for (let j = 0; j < H; j++) {
-    const Y = y0 + j * k; for (let s = 0; s < n; s++) { const m = T[s]; for (let c = 0; c < nx; c++) { const X = x0 + c * cell * k, z = m[6] * X + m[7] * Y + m[8]; PX[s][c] = (m[0] * X + m[1] * Y + m[2]) / z; PY[s][c] = (m[3] * X + m[4] * Y + m[5]) / z; } }
-    for (let i = 0; i < W; i++) {
-      let c = 0; const b = (i / cell) | 0, f = (i - b * cell) / cell;
-      for (let s = 0; s < n; s++) { const px = PX[s][b] * (1 - f) + PX[s][b + 1] * f, py = PY[s][b] * (1 - f) + PY[s][b + 1] * f; if (px < 0 || py < 0 || px >= w - 1 || py >= h - 1) continue; const xi = px | 0, yi = py | 0, fx = px - xi, fy = py - yi, q = yi * w + xi, d = Y8[s]; a[c++] = (d[q] * (1 - fx) + d[q + 1] * fx) * (1 - fy) + (d[q + w] * (1 - fx) + d[q + w + 1] * fx) * fy; }
-      if (c) D[j * W + i] = F.y[Y * w + x0 + i * k] - med(a, c);
+  // Kachelweise und erst bei Bedarf: die Suche entlang einer Linie braucht nur einen kleinen Teil der Fläche. Abbildung je Zeile, alle 16 Rasterpunkte exakt, dazwischen linear
+  const cell = 16, TS = 32, TX = Math.max(1, W >> 5), TY = Math.max(1, H >> 5), da = new Uint8Array(TX * TY), nc = Math.ceil(2 * TS / cell) + 2, PX = src.map(() => new Float32Array(nc)), PY = src.map(() => new Float32Array(nc)), Y8 = src.map(q => frames[q].y), U8 = src.map(q => frames[q].u), V8 = src.map(q => frames[q].v), Fy = F.y, Fu = F.u, Fv = F.v, act = new Uint8Array(W * H); // act 1: hier bewegt sich etwas
+  const kachel = (tx, ty) => {
+    da[ty * TX + tx] = 1; const i0 = tx * TS, i1 = tx === TX - 1 ? W : i0 + TS, j0 = ty * TS, j1 = ty === TY - 1 ? H : j0 + TS, b0 = i0 / cell, b1 = Math.ceil(i1 / cell), m2 = Math.min(W2, (i1 + 1) >> 1);
+    for (let j = j0; j < j1; j++) {
+      const Y = y0 + j * k; for (let s = 0; s < n; s++) { const m = T[s], ax = PX[s], ay = PY[s]; for (let c = b0; c <= b1; c++) { const X = x0 + c * cell * k, z = m[6] * X + m[7] * Y + m[8]; ax[c - b0] = (m[0] * X + m[1] * Y + m[2]) / z; ay[c - b0] = (m[3] * X + m[4] * Y + m[5]) / z; } }
+      for (let i = i0; i < i1; i++) {
+        let c = 0; const b = (i >> 4) - b0, f = (i & 15) / cell, e = 1 - f;
+        for (let s = 0; s < n; s++) { const ax = PX[s], ay = PY[s], px = ax[b] * e + ax[b + 1] * f, py = ay[b] * e + ay[b + 1] * f; if (px < 0 || py < 0 || px >= w - 1 || py >= h - 1) continue; const xi = px | 0, yi = py | 0, fx = px - xi, fy = py - yi, q = yi * w + xi, d = Y8[s]; a[c++] = (d[q] * (1 - fx) + d[q + 1] * fx) * (1 - fy) + (d[q + w] * (1 - fx) + d[q + w + 1] * fx) * fy; }
+        if (c) D[j * W + i] = Fy[Y * w + x0 + i * k] - med(a, c);
+      }
+      if (!(j & 1) && (j >> 1) < H2) for (let i = i0 >> 1; i < m2; i++) {
+        let c = 0; const ii = 2 * i, b = (ii >> 4) - b0, f = (ii & 15) / cell, e = 1 - f;
+        for (let s = 0; s < n; s++) { const ax = PX[s], ay = PY[s], px = (ax[b] * e + ax[b + 1] * f) >> 1, py = (ay[b] * e + ay[b + 1] * f) >> 1; if (px < 0 || py < 0 || px >= w2 || py >= h2) continue; const q = py * w2 + px; bu[c] = U8[s][q]; bv[c++] = V8[s][q]; }
+        if (c) { const q = (Y >> 1) * w2 + ((x0 + ii * k) >> 1), o = (j >> 1) * W2 + i; U[o] = Fu[q] - med(bu, c); V[o] = Fv[q] - med(bv, c); }
+      }
     }
-    if (!(j & 1) && (j >> 1) < H2) for (let i = 0; i < W2; i++) {
-      let c = 0; const ii = 2 * i, b = (ii / cell) | 0, f = (ii - b * cell) / cell;
-      for (let s = 0; s < n; s++) { const px = (PX[s][b] * (1 - f) + PX[s][b + 1] * f) >> 1, py = (PY[s][b] * (1 - f) + PY[s][b + 1] * f) >> 1; if (px < 0 || py < 0 || px >= w2 || py >= h2) continue; const q = py * w2 + px; bu[c] = frames[src[s]].u[q]; bv[c++] = frames[src[s]].v[q]; }
-      if (c) { const q = (Y >> 1) * w2 + ((x0 + ii * k) >> 1), o = (j >> 1) * W2 + i; U[o] = F.u[q] - med(bu, c); V[o] = F.v[q] - med(bv, c); }
-    }
-  }
-  const act = new Uint8Array(W * H); // 1: hier bewegt sich etwas
-  for (let j = 0; j < H; j++) { const r = Math.min(H2 - 1, j >> 1) * W2; for (let i = 0; i < W; i++) { const q = j * W + i, c = r + Math.min(W2 - 1, i >> 1); if (D[q] > 4 || D[q] < -4 || U[c] > 3 || U[c] < -3 || V[c] > 3 || V[c] < -3) act[q] = 1; } }
-  return { x0, y0, W, H, W2, H2, D, U, V, k, F, act };
+    for (let j = j0; j < j1; j++) { const r = Math.min(H2 - 1, j >> 1) * W2; for (let i = i0; i < i1; i++) { const q = j * W + i, c = r + Math.min(W2 - 1, i >> 1); if (D[q] > 4 || D[q] < -4 || U[c] > 3 || U[c] < -3 || V[c] > 3 || V[c] < -3) act[q] = 1; } }
+  };
+  // Umgebung von (x,y) im Raster bis Abstand r bereitstellen
+  const bereit = (x, y, r) => { const a = Math.min(TX - 1, Math.max(0, x - r) >> 5), b = Math.min(TX - 1, Math.max(0, x + r) >> 5), c = Math.min(TY - 1, Math.max(0, y - r) >> 5), d = Math.min(TY - 1, Math.max(0, y + r) >> 5); for (let v = c; v <= d; v++) for (let u = a; u <= b; u++) if (!da[v * TX + u]) kachel(u, v); };
+  const voll = () => { for (let v = 0; v < TY; v++) for (let u = 0; u < TX; u++) if (!da[v * TX + u]) kachel(u, v); return g; };
+  const g = { x0, y0, W, H, W2, H2, D, U, V, k, F, act, bereit, voll }; return g;
 };
 /* Kanten im Hintergrund (Dächer, Bahnlinien) schlagen bei kleinsten Lagefehlern durch: Unterschied um einen Teil der dortigen Kante kürzen */
-J.calm = function (g) { const f = (D, W, H, S, w, x0, y0, st, km) => { const B = new Float32Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) B[y * W + x] = S[(y0 + y * st) * w + x0 + x * st] - D[y * W + x]; for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x, e = hyp(B[i + 1] - B[i - 1], B[i + W] - B[i - W]) / 2 / st * km, d = D[i]; if (d) D[i] = d > e ? d - e : d < -e ? d + e : 0; } }, F = g.F; f(g.D, g.W, g.H, F.y, F.w, g.x0, g.y0, g.k, 1.2); f(g.U, g.W2, g.H2, F.u, F.w >> 1, g.x0 >> 1, g.y0 >> 1, g.k, .8); f(g.V, g.W2, g.H2, F.v, F.w >> 1, g.x0 >> 1, g.y0 >> 1, g.k, .8); };
+J.calm = function (g) { if (g.voll) g.voll(); const f = (D, W, H, S, w, x0, y0, st, km) => { const B = new Float32Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) B[y * W + x] = S[(y0 + y * st) * w + x0 + x * st] - D[y * W + x]; for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x, e = hyp(B[i + 1] - B[i - 1], B[i + W] - B[i - W]) / 2 / st * km, d = D[i]; if (d) D[i] = d > e ? d - e : d < -e ? d + e : 0; } }, F = g.F; f(g.D, g.W, g.H, F.y, F.w, g.x0, g.y0, g.k, 1.2); f(g.U, g.W2, g.H2, F.u, F.w >> 1, g.x0 >> 1, g.y0 >> 1, g.k, .8); f(g.V, g.W2, g.H2, F.v, F.w >> 1, g.x0 >> 1, g.y0 >> 1, g.k, .8); };
 function bil(a, w, h, x, y) { const xi = x | 0, yi = y | 0; if (x < 0 || y < 0 || xi >= w - 1 || yi >= h - 1) return NaN; const fx = x - xi, fy = y - yi, q = yi * w + xi; return (a[q] * (1 - fx) + a[q + 1] * fx) * (1 - fy) + (a[q + w] * (1 - fx) + a[q + w + 1] * fx) * fy; }
 /* Stärke einer dünnen Linie im Punkt (x,y) quer zur Normalen (nx,ny); NaN ausserhalb */
 function ridge(g, x, y, nx, ny, r) {
-  r = Math.max(1.15, r / g.k); const X = (x - g.x0) / g.k, Y = (y - g.y0) / g.k; if (X < 0 || Y < 0 || X >= g.W || Y >= g.H) return NaN; if (!g.act[(Y | 0) * g.W + (X | 0)]) return 0; const ax = nx * r, ay = ny * r;
+  r = Math.max(1.15, r / g.k); const X = (x - g.x0) / g.k, Y = (y - g.y0) / g.k; if (X < 0 || Y < 0 || X >= g.W || Y >= g.H) return NaN; if (g.bereit) g.bereit(X, Y, r + 4); if (!g.act[(Y | 0) * g.W + (X | 0)]) return 0; const ax = nx * r, ay = ny * r;
   const c = bil(g.D, g.W, g.H, X, Y), a = bil(g.D, g.W, g.H, X + ax, Y + ay), b = bil(g.D, g.W, g.H, X - ax, Y - ay);
   if (c !== c || a !== a || b !== b) return NaN;
   let p = c - a, q = c - b, v = p * q > 0 ? Math.min(Math.abs(p), Math.abs(q)) : 0;
@@ -376,7 +387,7 @@ Object.assign(J, { ridge, lineProfile, windowScore, LTIP, RAD, solve });
 
 /* Ball: kleine, schnelle Flecken im Vordergrund (auch als Wischspur) */
 J.findBlobs = function (g, mpx, body, top) {
-  const { W, H, D, U, V, W2, H2 } = g, K = g.k; mpx /= K; const big = W * H > 9e5 ? 2 : 1, w = Math.floor(W / big), h = Math.floor(H / big), m = new Uint8Array(w * h), T = 13;
+  if (g.voll) g.voll(); const { W, H, D, U, V, W2, H2 } = g, K = g.k; mpx /= K; const big = W * H > 9e5 ? 2 : 1, w = Math.floor(W / big), h = Math.floor(H / big), m = new Uint8Array(w * h), T = 13;
   for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const x = i * big, y = j * big, q = y * W + x; let v = Math.abs(D[q]); const c = Math.min(H2 - 1, y >> 1) * W2 + Math.min(W2 - 1, x >> 1), u = 1.5 * Math.max(Math.abs(U[c]), Math.abs(V[c])); if (u > v) v = u; if (v > T && !(body && inBody(body, g.x0 + x * K, g.y0 + y * K))) m[j * w + i] = Math.min(255, v); }
   const seen = new Uint8Array(w * h), st = new Int32Array(w * h), out = [], amin = Math.max(5, (.03 * mpx / big) ** 2), amax = (.42 * mpx / big) ** 2;
   for (let s = 0; s < w * h; s++) if (m[s] && !seen[s]) {

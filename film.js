@@ -2,7 +2,7 @@
    F.open(file) → { frames(times, cb) } oder null, wenn Browser oder Datei es nicht hergeben; dann bleibt es beim Springen. */
 (function () {
 'use strict';
-const F = window.F = {};
+const F = self.F = {};
 const str = (d, p) => String.fromCharCode(d.getUint8(p), d.getUint8(p + 1), d.getUint8(p + 2), d.getUint8(p + 3));
 function boxes(d, a, b) { const o = []; while (a + 8 <= b) { let n = d.getUint32(a), h = 8; const t = str(d, a + 4); if (n === 1) { n = Number(d.getBigUint64(a + 8)); h = 16; } else if (n === 0) n = b - a; if (n < h || a + n > b) break; o.push({ t, a: a + h, b: a + n }); a += n; } return o; }
 const kid = (d, b, ...path) => { for (const t of path) { b = b && boxes(d, b.a, b.b).find(x => x.t === t); } return b; };
@@ -29,7 +29,7 @@ function track(d) {
 }
 F.open = async function (file) {
   try {
-    if (!window.VideoDecoder) return null; const d = await moov(file), T = d && track(d); if (!T || T.rot % 90) return null; const cfg = { codec: T.codec, description: T.desc }; if (!(await VideoDecoder.isConfigSupported(cfg)).supported) return null;
+    if (!self.VideoDecoder) return null; const d = await moov(file), T = d && track(d); if (!T || T.rot % 90) return null; const cfg = { codec: T.codec, description: T.desc }; if (!(await VideoDecoder.isConfigSupported(cfg)).supported) return null;
     const S = T.S, P = S.map((s, i) => ({ t: s.pts, i })).filter(p => p.t > -1e-4).sort((a, b) => a.t - b.t);
     const at = t => { let a = 0, b = P.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (P[m].t <= t + 1e-5) a = m; else b = m - 1; } return P[a]; };
     const takt = P.filter(p => p.t >= Math.min(.1, P[P.length - 1].t / 4)).slice(0, 27).map((p, i, a) => i ? p.t - a[i - 1].t : 0).filter(d => d > .001);
