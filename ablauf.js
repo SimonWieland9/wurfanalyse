@@ -14,8 +14,10 @@ A.open = async function (file) {
   const o = { v, W, H, dur: v.duration, canvas: c, g, name: file.name || 'Video' };
   // Bild zur Zeit s zeichnen; liefert die genaue Bildzeit
   o.seek = s => new Promise(res => { let done = false, mt = null; const fin = () => { if (done) return; done = true; clearTimeout(T); g.drawImage(v, 0, 0, W, H); res(mt == null ? v.currentTime : mt); }, T = setTimeout(fin, 5000); if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback((_, m) => { mt = m.mediaTime; fin(); }); v.onseeked = () => setTimeout(fin, 700); } else v.onseeked = () => requestAnimationFrame(() => requestAnimationFrame(fin)); v.currentTime = Math.min(Math.max(0, s), Math.max(0, v.duration - .001)); });
+  o.film = window.F ? await F.open(file) : null;
   // Bildrate aus aufeinanderfolgenden Bildern
-  o.fps = await (async () => { if (!v.requestVideoFrameCallback) return 30; const T = []; v.currentTime = Math.min(.1, v.duration / 4); await new Promise(res => { const t0 = performance.now(), cb = (_, m) => { T.push(m.mediaTime); if (T.length > 26 || performance.now() - t0 > 2500) { v.pause(); res(); } else v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); v.playbackRate = .25; v.play().catch(() => res()); setTimeout(res, 4000); }); v.pause(); v.playbackRate = 1; const d = []; for (let i = 1; i < T.length; i++) if (T[i] > T[i - 1] + .001) d.push(T[i] - T[i - 1]); if (d.length < 3) return 30; const f = 1 / J.quant(d, .3); return [24, 25, 30, 48, 50, 60, 100, 120, 200, 240].reduce((a, b) => Math.abs(b - f) < Math.abs(a - f) ? b : a); })();
+  const rate = d => { const f = 1 / J.quant(d, .3); return [24, 25, 30, 48, 50, 60, 100, 120, 200, 240].reduce((a, b) => Math.abs(b - f) < Math.abs(a - f) ? b : a); };
+  o.fps = o.film && o.film.takt.length > 2 ? rate(o.film.takt) : await (async () => { if (!v.requestVideoFrameCallback) return 30; const T = []; v.currentTime = Math.min(.1, v.duration / 4); await new Promise(res => { const t0 = performance.now(), cb = (_, m) => { T.push(m.mediaTime); if (T.length > 26 || performance.now() - t0 > 2500) { v.pause(); res(); } else v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); v.playbackRate = .25; v.play().catch(() => res()); setTimeout(res, 4000); }); v.pause(); v.playbackRate = 1; const d = []; for (let i = 1; i < T.length; i++) if (T[i] > T[i - 1] + .001) d.push(T[i] - T[i - 1]); return d.length < 3 ? 30 : rate(d); })();
   o.close = () => { v.removeAttribute('src'); v.load(); v.remove(); }; return o;
 };
 A.yuv = function (g, W, H) {
@@ -25,13 +27,30 @@ A.yuv = function (g, W, H) {
   return { w: W, h: H, y, u, v };
 };
 
+/* Bilder der Reihe nach einlesen, Kamerabewegung und Kanten auf mehreren Kernen; Ergebnis wie beim Springen */
+A.lesen = async function (vid, soll, ev, aus, melde) {
+  const W = vid.W, H = vid.H, BL = 4, nW = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)), team = [], frei = [], warte = [], offen = new Map(), jobs = []; let id = 0, err = null;
+  const mk = () => { const w = new Worker(new URL('bild-arbeiter.js', location.href)); w.onmessage = e => { const q = offen.get(e.data.id); offen.delete(e.data.id); const z = warte.shift(); if (z) z(w); else frei.push(w); e.data.fehler ? q.no(new Error(e.data.fehler)) : q.ok(e.data); }; w.onerror = e => { err = new Error(e.message || 'ARBEITER'); for (const q of offen.values()) q.no(err); offen.clear(); while (warte.length) warte.shift()(w); }; return w; };
+  try {
+    for (let i = 0; i < nW; i++) { const w = mk(); team.push(w); frei.push(w); }
+    const los = async (bilder, kanten, vor) => { const w = frei.pop() || await new Promise(r => warte.push(r)); if (err) throw err; const k = ++id, p = new Promise((ok, no) => offen.set(k, { ok, no })); p.catch(() => { }); w.postMessage({ id: k, w: W, h: H, bilder, kanten, vor }, bilder); jobs.push(p); };
+    let B = [], E = [], letzt = null, last = -1, n = 0; const bl = [];
+    await vid.film.frames(soll, async (fr, t, i) => {
+      window.F.draw(vid.g, fr, W, H, vid.film.rot); bl.push(new Promise(r => vid.canvas.toBlob(r, 'image/jpeg', .93))); const d = vid.g.getImageData(0, 0, W, H).data.buffer; aus.mt.push(t); n++;
+      if (!B.length && letzt) { B.push(letzt); E.push(0); } B.push(d); E.push((n - 1) % ev === 0 ? n : 0);
+      if (B.length > BL) { letzt = d.slice(0); const b = B, e = E, v = n > b.length; B = []; E = []; await los(b, e, v); } melde(i / soll.length); if (n % 8 === 0) { await bl[Math.max(0, n - 12)]; await pause(); } });
+    if (B.length > 1 || B.length && !letzt) await los(B, E, !!letzt);
+    for (const r of await Promise.all(jobs)) { aus.ms.push(...r.ms); aus.edges.push(...r.ed); } aus.blobs.push(...await Promise.all(bl)); if (aus.ms.length !== n - 1) throw new Error('PAARE');
+  } finally { team.forEach(w => w.terminate()); }
+};
+
 /* ---------- Modelle ----------
    person.wasm und koerper.wasm sind TFLite-Modelle (MediaPipe Pose, Apache-2.0), rtm/m26a.wasm und m26b.wasm sind die zwei Hälften von RTMPose-m (ONNX, Apache-2.0); die Endung sorgt nur dafür, dass sie als Binärdatei ausgeliefert werden. */
 let M = null, K = null, blaze = null, base = null; // M: Personensuche, K: RTMPose, blaze: Rückfall, falls RTMPose nicht lädt
 async function bytes(url, on) { const r = await fetch(url); if (!r.ok) throw new Error('MODELL'); const rd = r.body.getReader(), parts = []; let n = 0; for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; on(value.length); } const o = new Uint8Array(n); let k = 0; for (const p of parts) { o.set(p, k); k += p.length; } return o; }
 let L = null; const run = async (m, a, dims) => { const x = new L.Tensor(a, dims), r = await m.run(x), out = []; for (let q of (Array.isArray(r) ? r : Object.values(r))) { const dim = Array.from(q.type?.layout?.dimensions || q.shape || []); if (q.accelerator && q.accelerator !== 'wasm') q = await q.moveTo('wasm'); out.push({ dim, a: Float32Array.from(q.toTypedArray()) }); q.delete(); } try { x.delete(); } catch (e) { } return out; };
 async function rtm(on) { // RTMPose-m (Halpe26) über onnxruntime-web
-  const u = f => new URL('rtm/' + f, base).href, [k, ort] = await Promise.all([import(u('rtmpose.js')), import(u('ort.js'))]); await k.default.load([u('m26a.wasm'), u('m26b.wasm')], { ort, wasm: { mjs: u('ort-wasm.js'), wasm: u('ort-wasm.wasm') }, gpu: true, on }); return k.default;
+  const u = f => new URL('rtm/' + f, base).href, [k, ort] = await Promise.all([import(u('rtmpose.js')), import(u('ort.js'))]); await k.default.load([u('m26a.wasm'), u('m26b.wasm')], { ort, wasm: { mjs: u('ort-wasm.js'), wasm: u('ort-wasm.wasm') }, arbeiter: u('arbeiter.js'), rtm: u('rtmpose.js'), ortUrl: u('ort.js'), gpu: true, on }); return k.default;
 }
 async function rueckfall(on) { const m = await L.loadAndCompile(await bytes('modell/koerper.wasm', on), { accelerator: 'wasm' }); blaze = a => run(m, a, [1, 256, 256, 3]); }
 A.models = async function (say) {
@@ -61,10 +80,14 @@ A.blaze = async function (img, b) {
 const vidScale = p => Math.hypot((p[11][0] + p[12][0] - p[23][0] - p[24][0]) / 2, (p[11][1] + p[12][1] - p[23][1] - p[24][1]) / 2);
 /* ---------- vollständige Auswertung ---------- */
 A.run = async function (vid, o, say) { // o: {tm, roi, kind, height, len, fpsReal, hand, back, stop()}
-  await A.models(say); const f = vid.fps, slow = (o.fpsReal || f) / f, t0 = await vid.seek(Math.max(0, o.tm - (o.back || 3.6) * slow)), t1 = Math.min(vid.dur, o.tm + .8 * slow), N0 = Math.max(12, Math.min(520, Math.round((t1 - t0) * f)));
+  await A.models(say); const f = vid.fps, slow = (o.fpsReal || f) / f, ta = Math.max(0, o.tm - (o.back || 3.6) * slow), t0 = vid.film ? vid.film.at(ta) : await vid.seek(ta), t1 = Math.min(vid.dur, o.tm + .8 * slow), N0 = Math.max(12, Math.min(520, Math.round((t1 - t0) * f)));
   const blobs = [], mt = [], ms = [], edges = [], ev = Math.max(1, Math.round(.05 * (o.fpsReal || f))); let pp = null, last = -1; const chk = () => { if (o.stop && o.stop()) throw new Error('STOPP'); };
   const blob = () => new Promise(r => vid.canvas.toBlob(r, 'image/jpeg', .93));
-  for (let i = 0; i < N0; i++) { const t = await vid.seek(t0 + (i + .5) / f); if (t <= last + .2 / f) continue; last = t; const [b, F] = [await blob(), A.yuv(vid.g, vid.W, vid.H)]; blobs.push(b); mt.push(t); const p = J.pyramid(F); if (pp) ms.push(J.matches(pp, p, null)); pp = p; if (i % ev === 0) edges.push({ i: blobs.length - 1, L: J.uprights(F) }); say('Bilder und Kamerabewegung', i / N0); chk(); if (i % 2 === 0) await pause(); }
+  const bild = async (t, i) => { if (t <= last + .2 / f) return; last = t; const [b, F] = [await blob(), A.yuv(vid.g, vid.W, vid.H)]; blobs.push(b); mt.push(t); const p = J.pyramid(F); if (pp) ms.push(J.matches(pp, p, null)); pp = p; if (i % ev === 0) edges.push({ i: blobs.length - 1, L: J.uprights(F) }); say('Bilder und Kamerabewegung', i / N0); chk(); if (i % 2 === 0) await pause(); }, soll = Array.from({ length: N0 }, (_, i) => t0 + (i + .5) / f);
+  // Der Reihe nach entschlüsseln; geht das nicht, springt das Video wie früher zu jedem Bild
+  const leer = () => { for (const a of [blobs, mt, ms, edges]) a.length = 0; pp = null; last = -1; }; let fertig = false;
+  if (vid.film) try { await A.lesen(vid, soll, ev, { blobs, mt, ms, edges }, p => { say('Bilder und Kamerabewegung', p); chk(); }); fertig = true; } catch (e) { if (e.message === 'STOPP') throw e; console.warn('Einlesen durch Springen', e); vid.film = null; leer(); }
+  if (!fertig) for (let i = 0; i < N0; i++) await bild(await vid.seek(soll[i]), i);
   const n = blobs.length; if (n < 10) throw new Error('KURZ'); const times = mt.map(t => (t - mt[0]) / slow), bmp = i => createImageBitmap(blobs[i]);
   const cam = J.camera(ms); cam.W = vid.W; cam.H = vid.H; cam.edges = edges; cam.dt = (times[n - 1] - times[0]) / (n - 1);
   // Verfolgung vom angeklickten Bild aus in beide Richtungen

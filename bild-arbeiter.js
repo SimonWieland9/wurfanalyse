@@ -1,0 +1,4 @@
+/* Kamerabewegung und senkrechte Kanten auf mehreren Kernen. Auftrag: aufeinanderfolgende Bilder als RGBA; das erste dient bei vor=true nur als Vorgänger. */
+importScripts('core.js');
+const J = self.J, hell = (b, n) => { const d = new Uint8ClampedArray(b), y = new Uint8Array(n); for (let i = 0, p = 0; i < n; i++, p += 4) y[i] = (d[p] * 77 + d[p + 1] * 150 + d[p + 2] * 29) >> 8; return y; };
+onmessage = e => { const { id, w, h, bilder, vor, kanten } = e.data; try { let pp = null; const ms = [], ed = []; bilder.forEach((b, k) => { const F = { w, h, y: hell(b, w * h) }, p = J.pyramid(F); if (pp) ms.push(J.matches(pp, p, null)); pp = p; if (kanten[k] && !(vor && !k)) ed.push({ i: kanten[k] - 1, L: J.uprights(F) }); }); postMessage({ id, ms, ed }); } catch (x) { postMessage({ id, fehler: String(x && x.message || x) }); } };
