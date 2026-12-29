@@ -4,6 +4,7 @@
 (function (root) {
 'use strict';
 const J = {};
+/* Bildzahlen aus Zeiten: + .01 vor dem Runden, damit genaue Hälften (0.05 s bei 30 Bildern/s = 1.5) nicht durch Mikrosekunden kippen */
 const G = 9.81, RAD = Math.PI / 180;
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
 const median = a => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -229,6 +230,8 @@ J.foreground = function (frames, G, t, gaps, roi, k = 1) { // k: Rasterweite in 
   for (let j = 0; j < H; j++) { const r = Math.min(H2 - 1, j >> 1) * W2; for (let i = 0; i < W; i++) { const q = j * W + i, c = r + Math.min(W2 - 1, i >> 1); if (D[q] > 4 || D[q] < -4 || U[c] > 3 || U[c] < -3 || V[c] > 3 || V[c] < -3) act[q] = 1; } }
   return { x0, y0, W, H, W2, H2, D, U, V, k, F, act };
 };
+/* Kanten im Hintergrund (Dächer, Bahnlinien) schlagen bei kleinsten Lagefehlern durch: Unterschied um einen Teil der dortigen Kante kürzen */
+J.calm = function (g) { const f = (D, W, H, S, w, x0, y0, st, km) => { const B = new Float32Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) B[y * W + x] = S[(y0 + y * st) * w + x0 + x * st] - D[y * W + x]; for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x, e = hyp(B[i + 1] - B[i - 1], B[i + W] - B[i - W]) / 2 / st * km, d = D[i]; if (d) D[i] = d > e ? d - e : d < -e ? d + e : 0; } }, F = g.F; f(g.D, g.W, g.H, F.y, F.w, g.x0, g.y0, g.k, 1.2); f(g.U, g.W2, g.H2, F.u, F.w >> 1, g.x0 >> 1, g.y0 >> 1, g.k, .8); f(g.V, g.W2, g.H2, F.v, F.w >> 1, g.x0 >> 1, g.y0 >> 1, g.k, .8); };
 function bil(a, w, h, x, y) { const xi = x | 0, yi = y | 0; if (x < 0 || y < 0 || xi >= w - 1 || yi >= h - 1) return NaN; const fx = x - xi, fy = y - yi, q = yi * w + xi; return (a[q] * (1 - fx) + a[q + 1] * fx) * (1 - fy) + (a[q + w] * (1 - fx) + a[q + w + 1] * fx) * fy; }
 /* Stärke einer dünnen Linie im Punkt (x,y) quer zur Normalen (nx,ny); NaN ausserhalb */
 function ridge(g, x, y, nx, ny, r) {
@@ -267,7 +270,7 @@ J.bodyMask = function (p, s) {
 };
 
 /* ---------- Speer ---------- */
-const BODY = .742; // Schulter bis Knöchel im Bild, Anteil der Körpergrösse; an Speerwürfen mit bekannter Speerlänge geeicht
+const BODY = .72; // Schulter bis Knöchel im Bild, Anteil der Körpergrösse; an Speerwürfen mit bekannter Speerlänge geeicht
 const LTIP = .385; // Anteil Griffmitte→Spitze an der Speerlänge
 /* freie Suche: beste Strecken der Länge L (px) in einem Gebiet */
 let PS = null, PM = null, PO = null;
@@ -313,7 +316,7 @@ J.carryScores = function (g, hand, A, r, body, mpx, head) { // A: [{th: Bildwink
     for (let p = -P; p <= P + .1; p += dp) {
       const px = hand[0] + nx * p, py = hand[1] + ny * p, o = lineProfile(g, px, py, th, -L1 * .95, L1 * .7, step, r, body), z0 = L1 * .95 / step; let bonus = 0;
       if (useHead) { const d = ((head[0] - px) * nx + (head[1] - py) * ny) / mpx; bonus = .1 * Math.exp(-((d / .16) ** 2)); }
-      for (const fr of [1, .86, .72]) { const L = L1 * fr, n = Math.round(L / step), fl = Math.round(n * .1), off = (LTIP - .5) * L; for (let a = -Math.round(.12 * mpx / step); a <= .12 * mpx / step; a += 2) { const q = windowScore(o, Math.round(z0 + off / step - n / 2 + a), n, fl) - .0015 * Math.abs(p / mpx * 100) - .001 * Math.abs(a * step / mpx * 100) - (1 - fr) * .15 + bonus; if (q > b.q) { const s = off + a * step; b = { q, x: px + Math.cos(th) * s, y: py - Math.sin(th) * s, th, L }; } } }
+      for (const fr of [1, .86, .72, .6, .5]) { const L = L1 * fr, n = Math.round(L / step), fl = Math.round(n * .1), off = (LTIP - .5) * L; for (let a = -Math.round(.12 * mpx / step); a <= .12 * mpx / step; a += 2) { const q = windowScore(o, Math.round(z0 + off / step - n / 2 + a), n, fl) - .005 * Math.abs(p / mpx * 100) - .001 * Math.abs(a * step / mpx * 100) - (1 - fr) * .15 + bonus; if (q > b.q) { const s = off + a * step; b = { q, x: px + Math.cos(th) * s, y: py - Math.sin(th) * s, th, L }; } } }
     }
     res.push(b);
   }
@@ -389,11 +392,11 @@ J.findBlobs = function (g, mpx, body, top) {
 /* ---------- Gesamtauswertung ----------
    d: {frames (nur im Fenster gefüllt), poses, times (s), cam, opt:{height,len,kind:'speer'|'ball',dir,hand,yaw,level}} */
 J.peaks = function (d, geo, wr) { // Kandidaten für den Abwurf: Hand schwingt von hinten über die Schulter nach vorn
-  const { poses, times: t } = d, N = poses.length, dt = (t[N - 1] - t[0]) / (N - 1), n = () => new Array(N).fill(NaN), out = [], b = Math.round(.16 / dt);
+  const { poses, times: t } = d, N = poses.length, dt = (t[N - 1] - t[0]) / (N - 1), n = () => new Array(N).fill(NaN), out = [], b = Math.round(.16 / dt + .01);
   for (const w of wr ? [wr] : [15, 16]) {
     const X = n(), Y = n(); for (let i = 0; i < N; i++) { const p = poses[i]; if (!p) continue; const h = geo.m(i, ...mid(p, 11, 12)), q = geo.m(i, p[w][0], p[w][1]); X[i] = q[0] - h[0]; Y[i] = q[1] - h[1]; }
     const [, vx] = J.smooth(t, X, Math.max(.05, 2.2 * dt));
-    for (let i = 2; i < N - 1; i++) { const v = vx[i]; if (!(v > 4 && v < 30 && v >= (vx[i - 1] || 0) && v > (vx[i + 1] || 0))) continue; let back = 0, up = -1; for (let k = Math.max(0, i - b); k <= i; k++) if (X[k] === X[k]) back = Math.min(back, X[k]); for (let k = i - 1; k <= Math.min(N - 1, i + Math.max(2, Math.round(.035 / dt))); k++) if (Y[k] === Y[k]) up = Math.max(up, Y[k]); out.push({ i, v, w, back, up, s: v * clamp(-back / .35, .1, 1) * clamp((up + .15) / .4, .1, 1) }); }
+    for (let i = 2; i < N - 1; i++) { const v = vx[i]; if (!(v > 4 && v < 30 && v >= (vx[i - 1] || 0) && v > (vx[i + 1] || 0))) continue; let back = 0, up = -1; for (let k = Math.max(0, i - b); k <= i; k++) if (X[k] === X[k]) back = Math.min(back, X[k]); for (let k = i - 1; k <= Math.min(N - 1, i + Math.max(2, Math.round(.035 / dt + .01))); k++) if (Y[k] === Y[k]) up = Math.max(up, Y[k]); out.push({ i, v, w, back, up, s: v * clamp(-back / .35, .1, 1) * clamp((up + .15) / .4, .1, 1) }); }
   }
   return out.sort((a, b) => b.s - a.s);
 };
@@ -403,7 +406,7 @@ J.peak = (d, geo, wr) => J.peaks(d, geo, wr)[0];
 J.stab = function (cam) { const cx = cam.W / 2, cy = cam.H / 2; return { to: (i, x, y) => { const f = cam.f * cam.z[i], m = cam.R[i], a = (x - cx) / f, b = (y - cy) / f, X = m[0] * a + m[3] * b + m[6], Y = m[1] * a + m[4] * b + m[7], Z = m[2] * a + m[5] * b + m[8]; return [Math.atan2(X, Z) * cam.f, Y / hyp(X, Z) * cam.f]; }, from: (i, u, v) => { const f = cam.f * cam.z[i], m = cam.R[i], t = u / cam.f, X = Math.sin(t), Z = Math.cos(t), Y = v / cam.f, a = m[0] * X + m[1] * Y + m[2] * Z, b = m[3] * X + m[4] * Y + m[5] * Z, c = m[6] * X + m[7] * Y + m[8] * Z; return [cx + f * a / c, cy + f * b / c]; } }; };
 const PTS = [[[11, 12], .15], [[23, 24], .15], [[25], .3], [[26], .3], [[27], .42], [[28], .42]]; // Punkt, erlaubte Abweichung in m
 J.slips = function (poses, times, cam, height, skip) { // → schlechte Bilder
-  const N = poses.length, st = J.stab(cam), ok = i => i >= 0 && i < N && poses[i] && !(skip && skip.has(i)), dt = (times[N - 1] - times[0]) / (N - 1), n = Math.max(3, Math.round(.085 / dt)), P = poses.map((p, i) => p && PTS.map(([k]) => { const x = k.reduce((a, j) => a + p[j][0], 0) / k.length, y = k.reduce((a, j) => a + p[j][1], 0) / k.length; return st.to(i, x, y); }));
+  const N = poses.length, st = J.stab(cam), ok = i => i >= 0 && i < N && poses[i] && !(skip && skip.has(i)), dt = (times[N - 1] - times[0]) / (N - 1), n = Math.max(3, Math.round(.085 / dt + .01)), P = poses.map((p, i) => p && PTS.map(([k]) => { const x = k.reduce((a, j) => a + p[j][0], 0) / k.length, y = k.reduce((a, j) => a + p[j][1], 0) / k.length; return st.to(i, x, y); }));
   const size = median(poses.map((p, i) => { if (!p) return NaN; const q = P[i]; return hyp(q[0][0] - q[1][0], q[0][1] - q[1][1]) + (hyp(q[1][0] - q[2][0], q[1][1] - q[2][1]) + hyp(q[2][0] - q[4][0], q[2][1] - q[4][1]) + hyp(q[1][0] - q[3][0], q[1][1] - q[3][1]) + hyp(q[3][0] - q[5][0], q[3][1] - q[5][1])) / 2; }).filter(x => x === x)) / (.76 * height), bad = new Map(); // px pro m
   const fit = (T, V, w) => lsq(T.map(x => [1, x, x * x]), V, w);
   for (let i = 0; i < N; i++) { if (!poses[i]) continue; const id = []; for (let d = 1; d < 3 * n && id.length < 2 * n; d++) { if (ok(i - d)) id.push(i - d); if (ok(i + d)) id.push(i + d); } if (id.length < 5 || !id.some(k => k < i) || !id.some(k => k > i)) continue; let worst = 0;
@@ -434,9 +437,9 @@ J.plan = function (d) { // Geometrie, Wurfrichtung und Kandidaten für den Abwur
 };
 /* kompletter Ablauf. load(i0,i1): lädt Bilder ins Fenster */
 J.analyze = async function (d, load, tick) {
-  const N = d.poses.length, dt = (d.times[N - 1] - d.times[0]) / (N - 1), pl = J.plan(d); let best = null; const win = p => [Math.max(0, p - Math.round(1.05 / dt)), Math.min(N, p + Math.round(.45 / dt))];
+  const N = d.poses.length, dt = (d.times[N - 1] - d.times[0]) / (N - 1), pl = J.plan(d); let best = null; const win = p => [Math.max(0, p - Math.round(1.05 / dt + .01)), Math.min(N, p + Math.round(.45 / dt + .01))];
   for (const c of pl.list) { const p = pl.make(c); await load(...win(p.peak)); const r = await J.track(d, p, tick, 'flug'); if (J.debug) J.debug(p, r); const s = r.fit ? r.link.s * (d.opt.kind === 'ball' ? 1 : .4 + r.check.mq) : 0; if (s && (!best || s > best.s * 1.15)) best = { s, r, p }; if (r.fit && (r.check.mq > .45 || d.opt.kind === 'ball' && r.link.s > 2.5)) break; }
-  let r; if (best) { r = best.r; await load(...win(best.p.peak)); } else { const p = pl.none(); r = null; let e = N; while (e > 1 && !d.poses[e - 1]) e--; await load(Math.max(0, e - Math.round(1.5 / dt)), e); r = { ...await J.track(d, p, tick, 'nichts') }; }
+  let r; if (best) { r = best.r; await load(...win(best.p.peak)); } else { const p = pl.none(); r = null; let e = N; while (e > 1 && !d.poses[e - 1]) e--; await load(Math.max(0, e - Math.round(1.5 / dt + .01)), e); r = { ...await J.track(d, p, tick, 'nichts') }; }
   if (d.opt.kind !== 'ball') await J.track(d, r, tick, 'hand', r); r.tried = pl.list.map(c => c.i); return r;
 };
 J.track = async function (d, plan, tick, mode, prev) {
@@ -445,22 +448,26 @@ J.track = async function (d, plan, tick, mode, prev) {
   const lastBody = i => { for (let k = 0; k < N; k++) { if (has(i - k)) return i - k; } return pk; };
   const scl = i => { const p = poses[i], h = geo.m(i, ...mid(p, 23, 24)); return geo.loc(i, h[0], h[1], Math.PI / 2).k; }; // px pro m am Körper
   const handAt = i => { const p = poses[i], el = wr - 2, s = scl(i), dx = p[wr][0] - p[el][0], dy = p[wr][1] - p[el][1], l = hyp(dx, dy) || 1; return [p[wr][0] + dx / l * .07 * s, p[wr][1] + dy / l * .07 * s]; };
-  const gapsOf = l => [...new Set(l.map(x => Math.round(x / dt)).filter(x => x))], avail = i => i >= 0 && i < N && !!frames[i], rad = s => clamp(.015 * s + 1.6, 2.2, 8);
+  const gapsOf = l => [...new Set(l.map(x => Math.round(x / dt + .01)).filter(x => x))], avail = i => i >= 0 && i < N && !!frames[i], rad = s => clamp(.015 * s + 1.6, 2.2, 8);
   const fg = (i, roi, gaps, k = 1) => { let g = gaps.filter(k => avail(i + k)); if (g.length < 4) { const alt = gapsOf([-1.2, -1, -.8, -.6, -.45, -.3, -.2, .2, .3, .45, .6, .8]).filter(k => avail(i + k)); g = [...new Set([...g, ...alt])]; } return J.foreground(frames, geo.H0 || (geo.H0 = geo.M.map(m => mul(geo.I[pk], m))), i, g, roi, k); };
   const bmc = new Map(), bm = i => { if (!has(i)) return null; if (!bmc.has(i)) bmc.set(i, J.bodyMask(poses[i], scl(i))); return bmc.get(i); }, jav = prev ? prev.jav : new Array(N).fill(null), win = []; for (let i = 0; i < N; i++) if (avail(i)) win.push(i); const w0 = win[0], w1 = win[win.length - 1];
+  const toM = (c, i) => { const A = geo.m(i, c.x, c.y), B = geo.m(i, c.x + 20 * Math.cos(c.th || 0), c.y - 20 * Math.sin(c.th || 0)); return { x: A[0], y: A[1], th: Math.atan2(B[1] - A[1], B[0] - A[0]), q: c.q }; };
   // 1) Speer in der Hand
   const ths = []; for (let a = -50; a <= 85; a += 1.5) ths.push(a * RAD);
   if (mode === 'hand') {
     const c1 = Math.min(w1, plan.noThrow ? w1 : plan.used && plan.used.length ? plan.used[0] : pk + 1), S = [], ids = []; for (let i = w0; i <= c1; i++) { ids.push(i); if (!has(i)) { S.push(null); continue; }
       const h = handAt(i), hm = geo.m(i, ...h), s = scl(i), A = ths.map(th => { const l = geo.loc(i, hm[0], hm[1], th); return { th: l.th, L: l.k * len }; }), L = Math.max(...A.map(a => a.L)), g = fg(i, [h[0] - L * .8, h[1] - L * .75, h[0] + L * .8, h[1] + L * .75], gapsOf([-.75, -.5, -.3, .3, .5, .75]), clamp(Math.round(L / 150), 1, 4));
-      S.push(J.carryScores(g, h, A, rad(s), J.bodyMask(poses[i], s), s, mid(poses[i], 7, 8))); await say('Speer in der Hand', ids.length / (c1 - w0 + 1)); }
+      J.calm(g); S.push(J.carryScores(g, h, A, rad(s), J.bodyMask(poses[i], s), s, mid(poses[i], 7, 8))); await say('Speer in der Hand', ids.length / (c1 - w0 + 1)); }
     if (S.length > 1) { const seq = J.viterbi(S, ths, dt, 110 * RAD); ids.forEach((i, k) => { if (S[k]) { let c = S[k][seq[k]]; if (k && k < ids.length - 1 && S[k - 1] && S[k + 1]) { const A = S[k], a = A[Math.max(0, seq[k] - 1)].q, b = c.q, e = A[Math.min(ths.length - 1, seq[k] + 1)].q, m = a - 2 * b + e; if (m < 0) c = { ...c, th: c.th + clamp((a - e) / m / 2, -.6, .6) * (A[Math.min(ths.length - 1, seq[k] + 1)].th - c.th) }; } if (c.q > 0 && (!jav[i] || jav[i].held && jav[i].q < c.q)) jav[i] = { ...c, held: true }; } }); }
+    // Spitze und Ende vom Griff aus suchen. In der Rückhalte zeigt der Speer oft schräg zur Kamera und erscheint kürzer.
+    const E = []; for (const i of ids) { const j = jav[i]; if (!j || !j.held || !(j.q > .3) || !has(i)) continue; const s = scl(i), q = toM(j, i), L = (prev.Lm || len) * geo.loc(i, q.x, q.y, j.held ? q.th : q.th).k, hl = L * .85, h = handAt(i), body = J.bodyMask(poses[i], s), g = fg(i, [h[0] - hl, h[1] - hl, h[0] + hl, h[1] + hl], gapsOf([-.75, -.5, -.3, .3, .5, .75])), c = J.refine(g, j, j.L, rad(s), body, { th: 1.5 * RAD, p: Math.max(3, .03 * s), s: 3, fine: true }), m = c.q > .1 ? c : j, d = (h[0] - m.x) * Math.cos(m.th) - (h[1] - m.y) * Math.sin(m.th), H = { x: m.x + Math.cos(m.th) * d, y: m.y - Math.sin(m.th) * d, th: m.th };
+      const T = J.tips(g, H, L, rad(s), { body }), z = (e, a) => e && e.w > .3 && !e.rand && Math.abs(e.s) / L / a > .35 && Math.abs(e.s) / L / a < 1.12 ? { f: Math.abs(e.s) / L / a, w: e.w } : null; E.push({ i, j, H, L, a: z(T.tip, GRIFF), b: z(T.tail, 1 - GRIFF) }); if (J.dbg) console.log('hand', i, (m.th / RAD).toFixed(0), j.q.toFixed(2), (j.L / L).toFixed(2), T.tip && (T.tip.s / L / GRIFF).toFixed(2) + ' ' + T.tip.w.toFixed(2), T.tail && (-T.tail.s / L / (1 - GRIFF)).toFixed(2) + ' ' + T.tail.w.toFixed(2)); await say('Speer bis zur Spitze', (i - w0) / (c1 - w0 + 1)); }
+    { const mitt = (i, k) => { const l = []; for (const e of E) if (Math.abs(t[e.i] - t[i]) < .13) for (const n of k) if (e[n]) l.push(e[n].f); return l.length > 2 ? median(l) : null; }, nah = n => { const l = E.filter(e => e[n]); return i => { let b = null; for (const e of l) if (!b || Math.abs(t[e.i] - t[i]) < Math.abs(t[b.i] - t[i])) b = e; return b && l.length > 4 && Math.abs(t[b.i] - t[i]) < .6 ? mitt(b.i, [n]) ?? b[n].f : null; }; }, nA = nah('a'), nB = nah('b'); for (const e of E) { const both = mitt(e.i, ['a', 'b']), w = (n) => { const m = mitt(e.i, [n]) ?? both, v = e[n]; return v && (m == null || Math.abs(v.f / m - 1) < .12) ? v.f : m; }, a = w('a') ?? w('b') ?? nA(e.i) ?? nB(e.i), b = w('b') ?? a; if (a == null) continue; const p = a * GRIFF * e.L, n = b * (1 - GRIFF) * e.L, d = (p - n) / 2; jav[e.i] = { ...e.j, th: e.H.th, x: e.H.x + Math.cos(e.H.th) * d, y: e.H.y - Math.sin(e.H.th) * d, L: p + n, enden: 1 }; } }
     return out;
   }
   // 2) Flug
-  const toM = (c, i) => { const A = geo.m(i, c.x, c.y), B = geo.m(i, c.x + 20 * Math.cos(c.th || 0), c.y - 20 * Math.sin(c.th || 0)); return { x: A[0], y: A[1], th: Math.atan2(B[1] - A[1], B[0] - A[0]), q: c.q }; };
   const toPx = (q, i) => { const P = geo.px(i, q.x, q.y), l = geo.loc(i, q.x, q.y, q.th); return { x: P[0], y: P[1], th: l.th, k: l.k }; };
-  const f0 = clamp(pk - Math.round(.05 / dt), w0, w1), f1 = Math.min(w1, pk + Math.round((ball ? .3 : .4) / dt)), C = [], gF = ball ? gapsOf([-.35, -.22, -.12, .12, .22, .35]) : gapsOf([-.6, -.4, -.25, -.16, .16, .25, .4]);
+  const f0 = clamp(pk - Math.round(.05 / dt + .01), w0, w1), f1 = Math.min(w1, pk + Math.round((ball ? .3 : .4) / dt + .01)), C = [], gF = ball ? gapsOf([-.35, -.22, -.12, .12, .22, .35]) : gapsOf([-.6, -.4, -.25, -.16, .16, .25, .4]);
   const spk = has(pk) ? geo.m(pk, ...mid(poses[pk], 11, 12)) : null, hpk = spk && [spk[0] + .35, spk[1] + .45];
   for (let i = f0; i <= f1 && hpk && mode !== 'nichts'; i++) {
     const T = Math.max(0, i - pk) * dt, X = [hpk[0] - (ball ? .9 : 2.1), hpk[0] + T * 38 + (ball ? 1.2 : 2.1)], Y = [hpk[1] - (ball ? .9 : 1.7) - T * 4, hpk[1] + T * 26 + (ball ? .9 : 1.5)], P = [[0, 0], [0, 1], [1, 0], [1, 1]].map(([a, b]) => geo.px(i, X[a], Y[b])), roi = [Math.min(...P.map(p => p[0])), Math.min(...P.map(p => p[1])), Math.max(...P.map(p => p[0])), Math.max(...P.map(p => p[1]))];
@@ -481,16 +488,16 @@ J.track = async function (d, plan, tick, mode, prev) {
     const blend = L => { const q = L / len; return Math.abs(geo.yaw) > 20 ? L : Math.abs(q - 1) > .1 ? len : len * (1 + (q - 1) * .64); };
     let meas = new Map(), Lm = len, g = G; fit = J.fitFlight(link.inl.map(p => ({ ...p, w: p.q }))); const cache = new Map();
     const inside = (c, L) => { const a = L / 2, dx = Math.abs(Math.cos(c.th) * a), dy = Math.abs(Math.sin(c.th) * a); return c.x - dx > 4 && c.x + dx < W - 4 && c.y - dy > 4 && c.y + dy < H - 4; };
-    const i0 = Math.max(w0, link.inl[0].i - Math.round(.08 / dt), pk - Math.round(.1 / dt)), i1 = Math.min(w1, link.inl[link.inl.length - 1].i + Math.round(.08 / dt));
+    const i0 = Math.max(w0, link.inl[0].i - Math.round(.08 / dt + .01), pk - Math.round(.1 / dt + .01)), i1 = Math.min(w1, link.inl[link.inl.length - 1].i + Math.round(.08 / dt + .01));
     const measure = (i, P, L, sp) => { const hl = L * .8 + sp.p + 14, n = [P.x - hl, P.y - hl, P.x + hl, P.y + hl]; let q = cache.get(i); const ok = q && !(n[0] < q.x0 - 9 && q.x0 > 1 || n[1] < q.y0 - 9 && q.y0 > 1 || n[2] > q.x0 + q.W + 9 && q.x0 + q.W * q.k < W - 3 || n[3] > q.y0 + q.H + 9 && q.y0 + q.H < H - 3); if (!ok) { q = fg(i, [n[0] - 25, n[1] - 25, n[2] + 25, n[3] + 25], gF); cache.set(i, q); } let m = { ...J.refine(q, P, L, rad(P.k), bm(i), sp), g: q, k0: P.k };
       if (m.q > .1) { const e = J.ends(q, m, L, rad(P.k), .2), a = e.tip, b = e.tail; let d = null; if (a && b && a.w > .3 && b.w > .3) { const l = (a.s - b.s) / L; if (l > .84 && l < 1.17) { d = (a.s + b.s) / 2; m.Lpx = a.s - b.s; } } if (d == null && a && a.w > .5 && (!b || b.w < .4)) d = a.s - L / 2; if (d == null && b && b.w > .5 && (!a || a.w < .4)) d = b.s + L / 2; if (d != null) { m.x += Math.cos(m.th) * d; m.y -= Math.sin(m.th) * d; } }
       return m; };
     const kLoc = (m, i) => { const q = toM(m, i); return geo.loc(i, q.x, q.y, q.th).k; };
     const grip = (m, i) => { const q = toM(m, i), a = (.5 - LTIP) * Lm; return [q.x + Math.cos(q.th) * a, q.y + Math.sin(q.th) * a]; };
-    const contact = () => { let b = -1; out.gaps = {}; for (let i = i0; i <= Math.min(i1, pk + Math.round(.09 / dt) + 1); i++) { const m = meas.get(i); if (!m || !has(i) || m.q < .12) continue; const h = geo.m(i, ...handAt(i)), q = grip(m, i), d = hyp(h[0] - q[0], h[1] - q[1]); out.gaps[i] = d; if (d < .3) b = i; } return b; };
+    const contact = () => { let b = -1; out.gaps = {}; for (let i = i0; i <= Math.min(i1, pk + Math.round(.09 / dt + .01) + 1); i++) { const m = meas.get(i); if (!m || !has(i) || m.q < .12) continue; const h = geo.m(i, ...handAt(i)), q = grip(m, i), d = hyp(h[0] - q[0], h[1] - q[1]); out.gaps[i] = d; if (d < .3) b = i; } return b; };
     const refit = () => {
       const lc = contact(); out.lastContact = lc; const P = [...meas].filter(([i, m]) => m.q > .14 && inside(m, Lm * kLoc(m, i) * .94)).map(([i, m]) => ({ i, t: t[i], ...toM(m, i), w: m.q })).sort((a, b) => a.i - b.i); if (P.length < 2) return false;
-      const st = lc >= 0 ? lc + 1 : Math.max(pk, link.inl[0].i); let Q = P.filter(p => p.i >= st).slice(0, Math.max(5, Math.round(.22 / dt))); if (Q.length < 2) Q = P.slice(-Math.max(2, Q.length)); let f = J.fitFlight(Q, g);
+      const st = lc >= 0 ? lc + 1 : Math.max(pk, link.inl[0].i); let Q = P.filter(p => p.i >= st).slice(0, Math.max(5, Math.round(.22 / dt + .01))); if (Q.length < 2) Q = P.slice(-Math.max(2, Q.length)); let f = J.fitFlight(Q, g);
       for (let k = 0; k < 6 && Q.length > 3; k++) { const e = Q.map(p => { const q = f.at(p.t); return hyp(q.x - p.x, q.y - p.y); }), m = e.indexOf(Math.max(...e)); if (e[m] <= Math.max(.05, 3 * median(e))) break; Q = Q.filter((_, j) => j !== m); f = J.fitFlight(Q, g); }
       while (Q.length > 4) { const R0 = Q.slice(1), h = J.fitFlight(R0, g), q = h.at(Q[0].t); if (hyp(q.x - Q[0].x, q.y - Q[0].y) > Math.max(.07, 4 * h.rms)) { Q = R0; f = h; } else break; }
       fit = f; used = Q.map(p => p.i); return true;
@@ -498,18 +505,26 @@ J.track = async function (d, plan, tick, mode, prev) {
     const pass = async (fine, wide) => { meas = new Map(); for (let i = i0; i <= i1; i++) { const P = toPx(fit.at(t[i]), i), L = Lm * P.k, hl = L * .5; if (P.x < -hl * .2 || P.x > W + hl * .2 || P.y < -hl * .2 || P.y > H + hl * .2) continue; const m = measure(i, P, L, { th: (wide ? 5 : 2.5) * RAD, p: Math.max(4, (wide ? .14 : .07) * P.k), s: (wide ? .3 : .12) * P.k, fine }); if (m.q > .1) meas.set(i, m); await say('Flugbahn', (i - i0) / (i1 - i0 + 1)); } };
     await pass(false, true); { const l = [...meas].filter(([, m]) => m.Lpx).map(([i, m]) => m.Lpx / kLoc(m, i)); if (l.length >= 3) { Lm = blend(clamp(median(l), .8 * len, 1.25 * len)); g = G * Lm / len; await pass(false, false); } } refit();
     for (let k = 0; k < 3; k++) {
-      const id = [...meas.keys()].filter(i => i >= (used[0] ?? pk) && meas.get(i).q > .14 && inside(meas.get(i), Lm * kLoc(meas.get(i), i) * 1.0)).slice(0, Math.max(4, Math.round(.2 / dt))); if (id.length < 2) break; const u = median(id.map(i => meas.get(i).k0)), ms = id.map(i => ({ ...meas.get(i), k: u / kLoc(meas.get(i), i) }));
+      const id = [...meas.keys()].filter(i => i >= (used[0] ?? pk) && meas.get(i).q > .14 && inside(meas.get(i), Lm * kLoc(meas.get(i), i) * 1.0)).slice(0, Math.max(4, Math.round(.2 / dt + .01))); if (id.length < 2) break; const u = median(id.map(i => meas.get(i).k0)), ms = id.map(i => ({ ...meas.get(i), k: u / kLoc(meas.get(i), i) }));
       const pr = J.stackProfile(ms, Lm * 1.04 * u, rad(u)); if (!pr || !(pr.L / u > .75 * len && pr.L / u < 1.3 * len)) break; const old = Lm; Lm = blend(pr.L / u); g = G * Lm / len; out.Lok = true; out.prof = pr;
       id.forEach((i, q) => { const m = ms[q], d = (pr.sh[q] + (pr.a - pr.b) / 2) / m.k; meas.set(i, { ...meas.get(i), x: m.x + Math.cos(m.th) * d, y: m.y - Math.sin(m.th) * d }); });
       if (!refit()) break; if (k && Math.abs(Lm - old) < .006 * Lm) break; if (k < 2) await pass(true, false);
     }
+    if (Math.abs(geo.yaw) > 20 && used.length > 2) { // Kamera schräg zum Wurf: die Länge im Bild kann stark von der Erwartung abweichen, darum mehrere Längen probieren
+      let b = null; for (const z of [.7, .8, .9, 1, 1.12, 1.25, 1.4, 1.55, 1.7]) { const l = []; let w = 0; for (const i of used) { const m = meas.get(i); if (!m) continue; const P = toPx(fit.at(t[i]), i), k = kLoc(m, i), L = Lm * z * k, h = L * .75 + 20, x0 = m.x - h, y0 = m.y - h, q = m.g, gg = q && x0 >= q.x0 - 5 && y0 >= q.y0 - 5 && m.x + h <= q.x0 + q.W + 5 && m.y + h <= q.y0 + q.H + 5 ? q : fg(i, [x0, y0, m.x + h, m.y + h], gF), T = J.tips(gg, m, L, rad(k)), A = T.tip, B = T.tail; if (A && B && !A.rand && !B.rand && Math.min(A.w, B.w) > .3) { const r = (A.s - B.s) / L; if (r > .84 && r < 1.16) { l.push(r * z); w += Math.min(A.w, B.w) * (1 - 2 * Math.abs(r - 1)); } } } if (J.dbg) console.log('Länge', z, l.length, w.toFixed(2), median(l)); if (l.length >= 3 && (!b || w > b.w)) b = { w, q: median(l) }; }
+      if (b && Math.abs(b.q - 1) > .04) { Lm *= b.q; g = G * Lm / len; cache.clear(); await pass(true, true); out.Lok = true; refit(); }
+    }
+    { // Speerlänge direkt aus Bildern, in denen Spitze und Ende beide klar zu sehen sind; das geht vor der Erwartung aus der Körpergrösse
+      const l = []; for (const i of used) { const m = meas.get(i); if (!m || !m.g) continue; const k = kLoc(m, i), T = J.tips(m.g, m, Lm * k, rad(k)), a = T.tip, b = T.tail; if (J.dbg) console.log(i, (Lm).toFixed(3), a && [a.s / k / len, a.w, a.rand], b && [b.s / k / len, b.w, b.rand]); if (!a || !b || Math.min(a.w, b.w) < .3) continue; const q = (a.s - b.s) / k / len; if (Math.abs(geo.yaw) > 20 || q > .86 && q < 1.16) l.push(q); }
+      if (l.length) { const q = median(l), mad = median(l.map(x => Math.abs(x - q))), se = hyp(.012, 1.5 * mad / Math.sqrt(l.length), l.length < 2 ? .03 : l.length < 3 ? .015 : 0), w = 1 / se ** 2, w0 = Math.abs(geo.yaw) > 20 ? 0 : 1 / .06 ** 2; out.direkt = { n: l.length, q, se }; if (se < .04) { Lm = len * (q * w + w0) / (w + w0); g = G * Lm / len; out.Lok = true; refit(); } }
+    }
     { // Feinbestimmung: Spitze und Ende einzeln, auch wenn nur eines davon im Bild ist
-      const s0 = used[0] ?? pk, build = f => { const E = [], Q = [], T = []; for (let i = Math.max(s0, out.lastContact ?? 0); i <= i1 && t[i] - t[s0] < .24; i++) { const P = toPx(f.at(t[i]), i), L = Lm * P.k; if (P.x < -L * .3 || P.x > W + L * .3 || P.y < -L * .3 || P.y > H + L * .3) continue; const old = meas.get(i); if (!old || old.q < .12) continue; const m = { ...old, ...(Math.hypot(old.x - P.x, old.y - P.y) > .5 * L ? P : {}) }; const dd = (m.x - P.x) * Math.cos(m.th) - (m.y - P.y) * Math.sin(m.th), c = { x: m.x - Math.cos(m.th) * dd, y: m.y + Math.sin(m.th) * dd, th: m.th }; if (!m.g) continue; const e = J.ends(m.g, c, L, rad(P.k)); const q = toM(c, i), u = [Math.cos(q.th), Math.sin(q.th)], n = [-u[1], u[0]]; for (const [k, sg] of [['tip', 1], ['tail', -1]]) if (e[k]) { const p = geo.m(i, c.x + Math.cos(c.th) * e[k].s, c.y - Math.sin(c.th) * e[k].s); E.push({ i, t: t[i], ux: u[0], uy: u[1], s: p[0] * u[0] + p[1] * u[1], sg, w: e[k].w }); } Q.push({ i, t: t[i], nx: n[0], ny: n[1], d: q.x * n[0] + q.y * n[1], w: m.q }); T.push({ i, t: t[i], th: q.th, w: m.q }); } return { E, Q, T }; };
-      const solid = out.Lok && used.length >= 4; for (let k = 0; k < 2; k++) { const { E, Q, T } = build(fit), nf = new Set(E.map(e => e.i)).size; if (E.length < 4 || nf < 2) break; const r = J.fitEnds(E, Q, g, solid ? Lm : (Lm + len) / 2, solid ? .02 : .12); if (!r || r.ok < 3) break; const th = lsq(T.map(p => [1, p.t - r.t0]), T.map(p => p.th), T.map(p => p.w)) || [fit.at(r.t0).th, 0], X = r.x, G1 = g; if (Math.abs(r.L / len - 1) > .3) break; if (!solid) { Lm = blend(r.L); g = G * Lm / len; }
+      const s0 = used[0] ?? pk, build = f => { const E = [], Q = [], T = []; for (let i = Math.max(s0, out.lastContact ?? 0); i <= i1 && t[i] - t[s0] < .24; i++) { const P = toPx(f.at(t[i]), i), L = Lm * P.k; if (P.x < -L * .3 || P.x > W + L * .3 || P.y < -L * .3 || P.y > H + L * .3) continue; const old = meas.get(i); if (!old || old.q < .12) continue; const m = { ...old, ...(Math.hypot(old.x - P.x, old.y - P.y) > .5 * L ? P : {}) }; const dd = (m.x - P.x) * Math.cos(m.th) - (m.y - P.y) * Math.sin(m.th), c = { x: m.x - Math.cos(m.th) * dd, y: m.y + Math.sin(m.th) * dd, th: m.th }; if (!m.g) continue; const e = J.tips(m.g, c, L, rad(P.k)); { let e2; for (const k of ['tip', 'tail']) if (!e[k] || e[k].w < .3 || Math.abs(Math.abs(e[k].s) / L - .5) > .13) { e2 = e2 || J.ends(m.g, c, L, rad(P.k)); e[k] = e2[k] && { ...e2[k], w: e2[k].w * .35 }; } } const q = toM(c, i), u = [Math.cos(q.th), Math.sin(q.th)], n = [-u[1], u[0]]; for (const [k, sg] of [['tip', 1], ['tail', -1]]) if (e[k]) { const p = geo.m(i, c.x + Math.cos(c.th) * e[k].s, c.y - Math.sin(c.th) * e[k].s); E.push({ i, t: t[i], ux: u[0], uy: u[1], s: p[0] * u[0] + p[1] * u[1], sg, w: e[k].w }); } Q.push({ i, t: t[i], nx: n[0], ny: n[1], d: q.x * n[0] + q.y * n[1], w: m.q }); T.push({ i, t: t[i], th: q.th, w: m.q }); } return { E, Q, T }; };
+      const solid = out.Lok && used.length >= 4; for (let k = 0; k < 2; k++) { const { E, Q, T } = build(fit), nf = new Set(E.map(e => e.i)).size; if (E.length < 4 || nf < 2) break; const r = J.fitEnds(E, Q, g, solid ? Lm : (Lm + len) / 2, solid ? .02 : .12); if (!r || r.ok < 3) break; const th = lsq(T.map(p => [1, p.t - r.t0]), T.map(p => p.th), T.map(p => p.w)) || [fit.at(r.t0).th, 0], X = r.x, G1 = g; if (Math.abs(r.L / (Math.abs(geo.yaw) > 20 ? Lm : len) - 1) > .3) break; if (!solid) { Lm = blend(r.L); g = G * Lm / len; }
         const keep = fit; fit = { at: tt => { const h = tt - r.t0; return { x: X[0] + X[1] * h, y: X[2] + X[3] * h - G1 / 2 * h * h, th: th[0] + th[1] * h, vx: X[1], vy: X[3] - G1 * h, om: th[1] }; }, rms: r.rms, n: nf, ends: E.length, ok: r.ok }; out.fit0 = keep; used = [...new Set(E.map(e => e.i))].sort((a, b) => a - b); }
       for (const i of used) { const P = toPx(fit.at(t[i]), i), m = meas.get(i); if (m) { const d = (m.x - P.x) * Math.cos(m.th) - (m.y - P.y) * Math.sin(m.th); meas.set(i, { ...m, x: m.x - Math.cos(m.th) * d, y: m.y + Math.sin(m.th) * d }); } }
     }
-    kap = len / Lm; out.Lm = Lm; for (const [i, m] of meas) if (i >= (used[0] ?? pk) || m.q > (jav[i] ? jav[i].q : 0)) jav[i] = { x: m.x, y: m.y, th: m.th, q: m.q, held: i < (used[0] ?? pk), L: Lm * kLoc(m, i) };
+    kap = len / Lm; out.Lm = Lm; for (const [i, m] of meas) if (i >= (used[0] ?? pk) || m.q > (jav[i] ? jav[i].q : 0)) jav[i] = { x: m.x, y: m.y, th: m.th, q: m.q, held: i < (used[0] ?? pk), L: Lm * kLoc(m, i) }; for (const [i, m] of meas) if (m.g && jav[i] && jav[i].x === m.x) jav[i] = J.reach(m.g, jav[i], rad(m.k0));
   }
   if (fit) { // Plausibilität: sonst gilt der Wurf als nicht gefunden
     const q = fit.at(t[used[0] ?? pk]), v = hyp(q.vx, q.vy) * kap, a = Math.atan2(q.vy, q.vx) / RAD, th = q.th / RAD; const mq = median(used.map(i => jav[i] ? jav[i].q : 0)); out.check = { v, a, th, rms: fit.rms, mq };
@@ -546,7 +561,7 @@ J.report = function (d, r) {
   const end = R.ib != null ? t[R.ib] : tr != null ? tr - .12 : t[N - 1]; let m = -1; for (let i = 0; i < N; i++) if (t[i] <= end && v[i] === v[i] && t[i] > t[0] + .1) { if (v[i] > m) { m = v[i]; R.im = i; } } if (m > 0) K.vmax = m;
   const mean = (a, b) => { const x = at(hx, a), y = at(hx, b); return (y - x) / (b - a); }; const t0 = t[poses.findIndex(p => p)]; if (tr == null) { for (let i = 0; i < N; i++) if (P[i] && t[i] + .8 <= t[N - 1]) { const q = mean(t[i], t[i] + .8); if (q > (K.vrun || 0) && q < 12) K.vrun = q; } } else if (end - t0 > .5) K.vrun = mean(Math.max(t0 + .05, end - 1), end); if (tr != null) { K.vb = at(v, end - .02); K.vr = at(v, tr); K.loss = 1 - K.vr / K.vb; K.trunkR = at(S.trunk, tr); K.kneeR = at(S.knee, tr); K.elbowR = at(S.elbow, tr); if (R.ib != null) { K.trunkB = at(S.trunk, t[R.ib]); K.kneeB = at(S.knee, t[R.ib]); if (!r.ball) K.javB = S.jav[R.ib]; } }
   K.vrune = hyp((K.vrun || 0) * (r.fit && !r.ball ? .04 : .07), (K.vrun || 0) * .4 * dirErr);
-  const w = R.warn; if (Math.abs(g.yaw) > 20) w.push(['schraeg', Math.round(Math.abs(g.yaw))]); if (1 / dt < 45) w.push(['fps', Math.round(1 / dt)]); if (r.fit && r.used.length < 4) w.push(['wenig', r.used.length]); if (r.fit && !r.ball && Math.abs(k - 1) > .12) w.push(['massstab', Math.round((k - 1) * 100)]); R.quality = Math.abs(g.yaw) > 38 ? 0 : Math.abs(g.yaw) > 20 || (r.fit && r.used.length < 3) ? 1 : 2;
+  const w = R.warn; if (Math.abs(g.yaw) > 20) w.push(['schraeg', Math.round(Math.abs(g.yaw))]); if (1 / dt < 45) w.push(['fps', Math.round(1 / dt + .01)]); if (r.fit && r.used.length < 4) w.push(['wenig', r.used.length]); if (r.fit && !r.ball && Math.abs(k - 1) > .12) w.push(['massstab', Math.round((k - 1) * 100)]); R.quality = Math.abs(g.yaw) > 38 ? 0 : Math.abs(g.yaw) > 20 || (r.fit && r.used.length < 3) ? 1 : 2;
   return R;
 };
 /* Neigung der Kamera im Bild i: um wie viel Grad die Senkrechte in der Bildmitte schief liegt; plus: Kamera nach rechts gekippt */
@@ -555,11 +570,12 @@ J.lotInfo = function (g, i, cam) { if (i == null || !g.I[i]) return null; const 
 J.pack = function (d, r) {
   const R = J.report(d, r), fin = a => a.map(x => x === x && x != null ? +x.toFixed(3) : null), S = R.S;
   return { kind: d.opt.kind || 'speer', opt: { height: d.opt.height, len: d.opt.len }, n: d.poses.length, times: d.times.map(x => +x.toFixed(5)), found: R.found, K: R.K, S: { v: fin(S.v), trunk: fin(S.trunk), knee: fin(S.knee), elbow: fin(S.elbow), jav: fin(S.jav), hx: fin(S.hx) }, tr: R.tr, ir: R.ir, ib: R.ib ?? null, ih: R.ih ?? null, im: R.im ?? null, yaw: R.yaw, dist: R.D, quality: R.quality, warn: R.warn, fps: R.fps, kap: r.kap, dir: r.dir, wrist: r.wrist, used: r.used || [], ground: R.ground ?? null, lastContact: r.lastContact ?? -1, lot: J.lotInfo(r.geo, R.ir ?? r.peak, d.cam), fill: d.fill || [],
-    poses: d.poses, jav: r.jav.map(j => j && { x: j.x, y: j.y, th: j.th, q: j.q, held: !!j.held, L: j.L, r: j.r }), I: r.geo.I };
+    poses: d.poses, jav: r.jav.map(j => j && { x: j.x, y: j.y, th: j.th, q: j.q, held: !!j.held, enden: j.enden, L: j.L, r: j.r }), I: r.geo.I };
 };
 /* nach Korrekturen von Hand: Flugbahn neu anpassen. e.jav[i].fix = von Hand gesetzt */
 J.refit = function (e) {
   const ball = e.kind === 'ball', t = e.times, M = e.I.map(m => m && inv(m)), pos = i => { const j = e.jav[i], c = app(M[i], j.x, j.y); if (ball) return { x: c[0], y: c[1], th: 0, L: 0 }; const h = j.L / 2, a = app(M[i], j.x + Math.cos(j.th) * h, j.y - Math.sin(j.th) * h), b = app(M[i], j.x - Math.cos(j.th) * h, j.y + Math.sin(j.th) * h); return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, th: Math.atan2(a[1] - b[1], a[0] - b[0]), L: hyp(a[0] - b[0], a[1] - b[1]) }; };
+  if (!ball) for (let i = 0; i < e.n; i++) if (e.jav[i] && e.jav[i].fix && M[i] && e.S.jav) e.S.jav[i] = pos(i).th / RAD;
   const id = []; for (let i = e.ir; i < e.n; i++) if (e.jav[i] && t[i] - t[e.ir] < .24 && (e.jav[i].fix || e.jav[i].q > .14)) id.push(i); if (id.length < 2) return false;
   const P = id.map(i => ({ i, t: t[i], w: e.jav[i].fix ? 4 : e.jav[i].q, ...pos(i) })); let kap = e.kap; const fx = P.filter(p => e.jav[p.i].fix && p.L); if (fx.length) kap = e.opt.len / median(fx.map(p => p.L)); const old = e.kap;
   let Q = P, f = J.fitFlight(Q, G / kap); for (let k = 0; k < 5 && Q.length > 3; k++) { const r = Q.map(p => { const q = f.at(p.t); return e.jav[p.i].fix ? 0 : hyp(q.x - p.x, q.y - p.y); }), m = r.indexOf(Math.max(...r)); if (r[m] < Math.max(.06, 3 * median(r))) break; Q = Q.filter((_, j) => j !== m); f = J.fitFlight(Q, G / kap); } if (!f) return false;
@@ -576,6 +592,30 @@ J.ends = function (g, m, L, r, wf = .13) { // m: Mitte und Winkel, L: erwartete 
       const bg = []; for (let k = bk + Math.round(L * .15); k <= S; k++) { const x = v(sg * k); if (x === x) bg.push(x); } const lo = bg.length > 10 ? median(bg) : 2, sd = bg.length > 10 ? 1.5 * median(bg.map(x => Math.abs(x - lo))) : 1.5, th = Math.max(lo + 3, lo + 2.5 * sd); let k = bk, miss = 0, last = bk; while (k < bk + L * .14 && miss < 5) { const x = [-1, 0, 1].map(q => v(sg * (k + q))).filter(q => q === q); if (!x.length) break; if (x.reduce((a, b) => a + b, 0) / x.length > th) { last = k; miss = 0; } else miss++; k++; } bk = last; }
     out[sg > 0 ? 'tip' : 'tail'] = best > 6 ? { s: sg * bk, w: Math.min(1, best / 20) } : null; }
   return out;
+};
+const GRIFF = .43; // Spitze bis Griffmitte, Anteil der sichtbaren Speerlänge
+/* Spitze und Ende einzeln in voller Auflösung: der Linie von der Mitte nach aussen folgen (der Speer biegt sich leicht) und dort aufhören, wo sie sich nicht mehr von der Umgebung abhebt.
+   Vergleichswert sind parallele Linien daneben, damit Laub, Zäune und Wolken den dünnen Speer nicht verlängern oder abschneiden. */
+J.tips = function (g, m, L, r, hand) { // hand: { body } → m ist der Griff, der Speer kann stark verkürzt erscheinen
+  const c = Math.cos(m.th), s = -Math.sin(m.th), nx = -s, ny = c, mask = hand ? maskOf(g, hand.body) : null, out = {}, rr = [r, Math.max(1.2, r * .6)], B = Math.max(3, 2.2 * r), par = [-3, -2, -1, 1, 2, 3].map(k => k * B), lim = .012 * L + 1.5;
+  const val = (k, o) => { let b = NaN; for (const q of rr) { const v = ridge(g, m.x + c * k + nx * o, m.y + s * k + ny * o, nx, ny, q); if (v === v && !(b > v)) b = v; } return b; };
+  for (const sg of [1, -1]) {
+    const soll = hand ? sg > 0 ? GRIFF : 1 - GRIFF : .5, S = Math.round(L * (soll + .22)), k0 = Math.round(L * (hand ? .05 : .12)); let o = 0, dr = 0; const V = [], N = [], O = []; // V: Linie, N: Umgebung
+    for (let k = k0; k <= S; k++) { if (mask) { const x = m.x + c * sg * k + nx * o, y = m.y + s * sg * k + ny * o; if (mask[(((y - g.y0) / g.k) | 0) * g.W + (((x - g.x0) / g.k) | 0)]) { V.push(-1); N.push(0); O.push(o); continue; } } let b = NaN, bo = o + dr, w = 0; for (let q = -1; q <= 1; q += .5) { const z = o + dr + q; if (Math.abs(z) > lim) continue; const v = val(sg * k, z), u = v - Math.abs(q) * 1.2; if (v === v && (b !== b || u > w)) { b = v; w = u; bo = z; } }
+      if (b !== b) break; if (b > 8) { dr = .95 * dr + .05 * clamp(bo - o, -.3, .3); o = o + .35 * (bo - o); } V.push(Math.min(b, 40)); O.push(o); let a = 0, n = 0; for (const z of par) { const v = Math.max(val(sg * k, o + z - .5) || 0, val(sg * k, o + z + .5) || 0); a += Math.min(v, 40); n++; } N.push(a / n); }
+    const n = V.length, w = Math.max(3, Math.round(L * .02)), sm = (A, w) => A.map((_, i) => { let a = 0, c = 0; for (let j = Math.max(0, i - w); j <= Math.min(n - 1, i + w); j++) { a += A[j]; c++; } return a / c; }), U = sm(N, w * 2); let C = 0, best = -1, bk = -1;
+    for (let i = 0; i < n; i++) { if (V[i] < 0) continue; C += clamp(V[i] - U[i] * 1.6 - 3 - 80 * clamp((k0 + i) / L - soll, 0, .1), -6, 8); if (C >= best) { best = C; bk = i; } }
+    const out_ = n - 1 - bk; let q = 0; if (bk > w * 2 && out_ >= Math.max(4, .05 * L)) { const a = Math.max(4, Math.round(.08 * L)), z = Math.round(.06 * L), av = (A, i, j) => { let e = 0, c = 0; for (let k = Math.max(0, i); k < Math.min(n, j); k++) if (V[k] >= 0) { e += A[k]; c++; } return c ? e / c : 0; }; q = clamp((av(V, bk - a, bk + 1) - av(V, bk + 2, bk + 2 + z)) / 14, 0, 1) * clamp(1.4 - av(U, bk - z, bk + z) / 14, .1, 1); }
+    out[sg > 0 ? 'tip' : 'tail'] = bk < 0 ? null : { s: sg * (k0 + bk + .5), o: O[bk], w: q, rand: out_ < Math.max(4, .05 * L) };
+  }
+  return out;
+};
+/* gezeichneten Speer bis zu den sichtbaren äussersten Punkten führen; ist nur ein Punkt klar, bleibt die Länge und der Speer rutscht dorthin */
+J.reach = function (g, j, r) {
+  const T = J.tips(g, j, j.L, r), ok = e => e && e.w > .3 && Math.abs(Math.abs(e.s) / j.L - .5) < .11 ? e : null, a = ok(T.tip), b = ok(T.tail); if (!a && !b) return j;
+  const c = Math.cos(j.th), n = -Math.sin(j.th), P = e => [j.x + c * e.s - n * e.o, j.y + n * e.s + c * e.o];
+  if (a && b) { const l = (a.s - b.s) / j.L; if (l > .92 && l < 1.08) { const p = P(a), q = P(b); return { ...j, x: (p[0] + q[0]) / 2, y: (p[1] + q[1]) / 2, th: Math.atan2(-(p[1] - q[1]), p[0] - q[0]), L: hyp(p[0] - q[0], p[1] - q[1]), enden: 2 }; } if (Math.abs(a.w - b.w) < .3) return j; }
+  const e = a && (!b || a.w > b.w) ? a : b, d = e === a ? e.s - j.L / 2 : e.s + j.L / 2; return { ...j, x: j.x + c * d, y: j.y + n * d, enden: 1 };
 };
 J.stackProfile = function (ms, L, r) {
   if (ms.length < 2) return null; const half = Math.round(L * .85), n = 2 * half + 1, sat = 40, mx = Math.round(L * .22);

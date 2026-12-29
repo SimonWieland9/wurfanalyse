@@ -22,6 +22,10 @@ python3 -m http.server 8000
 
 Danach <http://localhost:8000> öffnen, ein Video wählen, den Regler kurz vor den Abwurf ziehen und starten.
 
+## Von Hand korrigieren
+
+«Korrigieren» zeigt die Speerpunkte. Mit Mausrad, zwei Fingern oder den Knöpfen lässt sich das Bild bis 24-fach vergrössern, «Zur Spitze» und «Zum Ende» springen direkt hin. Beim Blättern folgt der Ausschnitt dem gewählten Ende.
+
 ## Gut filmen
 
 - rechtwinklig zum Anlauf, aus 10 bis 20 m
