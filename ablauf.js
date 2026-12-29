@@ -2,7 +2,7 @@
    Das Video bleibt auf dem Gerät. */
 (function () {
 'use strict';
-const A = window.A = {}, J = window.J, pause = () => new Promise(r => setTimeout(r));
+const A = window.A = {}, J = window.J, pause = (() => { let t = 0; return () => performance.now() - t < 25 ? undefined : new Promise(r => setTimeout(() => { t = performance.now(); r(); })); })(); // höchstens alle 25 ms der Oberfläche Zeit geben
 const LONG = 1920;
 
 /* ---------- Video Bild für Bild ---------- */
@@ -20,28 +20,24 @@ A.open = async function (file) {
   o.fps = o.film && o.film.takt.length > 2 ? rate(o.film.takt) : await (async () => { if (!v.requestVideoFrameCallback) return 30; const T = []; v.currentTime = Math.min(.1, v.duration / 4); await new Promise(res => { const t0 = performance.now(), cb = (_, m) => { T.push(m.mediaTime); if (T.length > 26 || performance.now() - t0 > 2500) { v.pause(); res(); } else v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); v.playbackRate = .25; v.play().catch(() => res()); setTimeout(res, 4000); }); v.pause(); v.playbackRate = 1; const d = []; for (let i = 1; i < T.length; i++) if (T[i] > T[i - 1] + .001) d.push(T[i] - T[i - 1]); return d.length < 3 ? 30 : rate(d); })();
   o.close = () => { v.removeAttribute('src'); v.load(); v.remove(); }; return o;
 };
-A.yuv = function (g, W, H) {
-  const d = g.getImageData(0, 0, W, H).data, n = W * H, y = new Uint8Array(n), w2 = W >> 1, h2 = H >> 1, u = new Uint8Array(w2 * h2), v = new Uint8Array(w2 * h2);
-  for (let i = 0, p = 0; i < n; i++, p += 4) y[i] = (d[p] * 77 + d[p + 1] * 150 + d[p + 2] * 29) >> 8;
-  for (let j = 0; j < h2; j++) for (let i = 0; i < w2; i++) { const p = (j * 2 * W + i * 2) * 4, q = p + W * 4, r = d[p] + d[p + 4] + d[q] + d[q + 4], gg = d[p + 1] + d[p + 5] + d[q + 1] + d[q + 5], b = d[p + 2] + d[p + 6] + d[q + 2] + d[q + 6]; u[j * w2 + i] = 128 + ((-43 * r - 85 * gg + 128 * b) >> 10); v[j * w2 + i] = 128 + ((128 * r - 107 * gg - 21 * b) >> 10); }
-  return { w: W, h: H, y, u, v };
-};
+A.yuv = (g, W, H) => J.yuv(g.getImageData(0, 0, W, H).data, W, H);
 
-/* Bilder der Reihe nach einlesen, Kamerabewegung und Kanten auf mehreren Kernen; Ergebnis wie beim Springen */
-A.lesen = async function (vid, soll, ev, aus, melde) {
-  const W = vid.W, H = vid.H, BL = 4, nW = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)), team = [], frei = [], warte = [], offen = new Map(), jobs = []; let id = 0, err = null;
-  const mk = () => { const w = new Worker(new URL('bild-arbeiter.js', location.href)); w.onmessage = e => { const q = offen.get(e.data.id); offen.delete(e.data.id); const z = warte.shift(); if (z) z(w); else frei.push(w); e.data.fehler ? q.no(new Error(e.data.fehler)) : q.ok(e.data); }; w.onerror = e => { err = new Error(e.message || 'ARBEITER'); for (const q of offen.values()) q.no(err); offen.clear(); while (warte.length) warte.shift()(w); }; return w; };
-  try {
-    for (let i = 0; i < nW; i++) { const w = mk(); team.push(w); frei.push(w); }
-    const los = async (bilder, kanten, vor) => { const w = frei.pop() || await new Promise(r => warte.push(r)); if (err) throw err; const k = ++id, p = new Promise((ok, no) => offen.set(k, { ok, no })); p.catch(() => { }); w.postMessage({ id: k, w: W, h: H, bilder, kanten, vor }, bilder); jobs.push(p); };
-    let B = [], E = [], letzt = null, last = -1, n = 0; const bl = [];
-    await vid.film.frames(soll, async (fr, t, i) => {
-      window.F.draw(vid.g, fr, W, H, vid.film.rot); bl.push(new Promise(r => vid.canvas.toBlob(r, 'image/jpeg', .93))); const d = vid.g.getImageData(0, 0, W, H).data.buffer; aus.mt.push(t); n++;
-      if (!B.length && letzt) { B.push(letzt); E.push(0); } B.push(d); E.push((n - 1) % ev === 0 ? n : 0);
-      if (B.length > BL) { letzt = d.slice(0); const b = B, e = E, v = n > b.length; B = []; E = []; await los(b, e, v); } melde(i / soll.length); if (n % 8 === 0) { await bl[Math.max(0, n - 12)]; await pause(); } });
-    if (B.length > 1 || B.length && !letzt) await los(B, E, !!letzt);
-    for (const r of await Promise.all(jobs)) { aus.ms.push(...r.ms); aus.edges.push(...r.ed); } aus.blobs.push(...await Promise.all(bl)); if (aus.ms.length !== n - 1) throw new Error('PAARE');
-  } finally { team.forEach(w => w.terminate()); }
+/* Mehrere Arbeiter mit gemeinsamer Warteschlange; ask() gibt das Ergebnis des Auftrags */
+A.team = function () {
+  const n = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1)), last = [], offen = new Map(); let id = 0;
+  const all = Array.from({ length: n }, (_, k) => { const w = new Worker(new URL('bild-arbeiter.js', location.href)); last[k] = 0; const weg = i => { const q = offen.get(i); offen.delete(i); if (q) last[q.k]--; return q; };
+    w.onmessage = e => { const q = weg(e.data.id); if (q) e.data.fehler ? q.no(new Error(e.data.fehler)) : q.ok(e.data.r); }; w.onerror = e => { for (const [i, q] of [...offen]) if (q.k === k) weg(i).no(new Error(e.message || 'ARBEITER')); }; return w; });
+  return { n, ask: (msg, tr) => new Promise((ok, no) => { const k = last.indexOf(Math.min(...last)), i = ++id; last[k]++; offen.set(i, { ok, no, k }); all[k].postMessage({ id: i, ...msg }, tr || []); }), ende: () => { all.forEach(w => w.terminate()); for (const q of offen.values()) q.no(new Error('ENDE')); offen.clear(); } };
+};
+/* Bilder der Reihe nach einlesen; Ergebnis wie beim Springen */
+A.lesen = async function (vid, team, soll, ev, aus, melde) {
+  const W = vid.W, H = vid.H, rot = vid.film.rot, B = [], P = [], lauf = new Set(); let n = 0, err = null; const still = p => { p.catch(e => { err = err || e; }); return p; };
+  await vid.film.frames(soll, async (fr, t, i) => {
+    while (lauf.size > team.n) await Promise.race(lauf); if (err) throw err; const k = n++; aus.mt.push(t); // nur wenige Bilder offen halten, sonst stockt der Decoder
+    const b = still(team.ask({ art: 'bild', fr, W, H, rot, kante: k % ev === 0 }, [fr])), f = b.then(() => { }, () => { }).finally(() => lauf.delete(f)); lauf.add(f); B.push(b);
+    if (k) P.push(still(Promise.all([B[k - 1], b]).then(async ([x, y]) => { const q = team.ask({ art: 'paar', a: x.pyr, b: y.pyr }); for (const e of [x, y]) if (e.halb || (e === x ? k === 1 : false)) e.pyr = null; else e.halb = true; return q; }))); melde(i / soll.length); await pause();
+  });
+  aus.ms.push(...await Promise.all(P)); (await Promise.all(B)).forEach((b, i) => { aus.blobs.push(b.blob); if (b.L) aus.edges.push({ i, L: b.L }); });
 };
 
 /* ---------- Modelle ----------
@@ -80,13 +76,16 @@ A.blaze = async function (img, b) {
 const vidScale = p => Math.hypot((p[11][0] + p[12][0] - p[23][0] - p[24][0]) / 2, (p[11][1] + p[12][1] - p[23][1] - p[24][1]) / 2);
 /* ---------- vollständige Auswertung ---------- */
 A.run = async function (vid, o, say) { // o: {tm, roi, kind, height, len, fpsReal, hand, back, stop()}
-  await A.models(say); const f = vid.fps, slow = (o.fpsReal || f) / f, ta = Math.max(0, o.tm - (o.back || 3.6) * slow), t0 = vid.film ? vid.film.at(ta) : await vid.seek(ta), t1 = Math.min(vid.dur, o.tm + .8 * slow), N0 = Math.max(12, Math.min(520, Math.round((t1 - t0) * f)));
+  await A.models(say); let team = null; try { team = window.F && window.OffscreenCanvas ? A.team() : null; } catch (e) { } try { return await A.run1(vid, o, say, team); } finally { if (team) team.ende(); }
+};
+A.run1 = async function (vid, o, say, team) {
+  const f = vid.fps, slow = (o.fpsReal || f) / f, ta = Math.max(0, o.tm - (o.back || 3.6) * slow), t0 = vid.film ? vid.film.at(ta) : await vid.seek(ta), t1 = Math.min(vid.dur, o.tm + .8 * slow), N0 = Math.max(12, Math.min(520, Math.round((t1 - t0) * f)));
   const blobs = [], mt = [], ms = [], edges = [], ev = Math.max(1, Math.round(.05 * (o.fpsReal || f))); let pp = null, last = -1; const chk = () => { if (o.stop && o.stop()) throw new Error('STOPP'); };
   const blob = () => new Promise(r => vid.canvas.toBlob(r, 'image/jpeg', .93));
   const bild = async (t, i) => { if (t <= last + .2 / f) return; last = t; const [b, F] = [await blob(), A.yuv(vid.g, vid.W, vid.H)]; blobs.push(b); mt.push(t); const p = J.pyramid(F); if (pp) ms.push(J.matches(pp, p, null)); pp = p; if (i % ev === 0) edges.push({ i: blobs.length - 1, L: J.uprights(F) }); say('Bilder und Kamerabewegung', i / N0); chk(); if (i % 2 === 0) await pause(); }, soll = Array.from({ length: N0 }, (_, i) => t0 + (i + .5) / f);
   // Der Reihe nach entschlüsseln; geht das nicht, springt das Video wie früher zu jedem Bild
   const leer = () => { for (const a of [blobs, mt, ms, edges]) a.length = 0; pp = null; last = -1; }; let fertig = false;
-  if (vid.film) try { await A.lesen(vid, soll, ev, { blobs, mt, ms, edges }, p => { say('Bilder und Kamerabewegung', p); chk(); }); fertig = true; } catch (e) { if (e.message === 'STOPP') throw e; console.warn('Einlesen durch Springen', e); vid.film = null; leer(); }
+  if (vid.film && team) try { await A.lesen(vid, team, soll, ev, { blobs, mt, ms, edges }, p => { say('Bilder und Kamerabewegung', p); chk(); }); fertig = true; } catch (e) { if (e.message === 'STOPP') throw e; console.warn('Einlesen durch Springen', e); vid.film = null; leer(); }
   if (!fertig) for (let i = 0; i < N0; i++) await bild(await vid.seek(soll[i]), i);
   const n = blobs.length; if (n < 10) throw new Error('KURZ'); const times = mt.map(t => (t - mt[0]) / slow), bmp = i => createImageBitmap(blobs[i]);
   const cam = J.camera(ms); cam.W = vid.W; cam.H = vid.H; cam.edges = edges; cam.dt = (times[n - 1] - times[0]) / (n - 1);
@@ -102,7 +101,9 @@ A.run = async function (vid, o, say) { // o: {tm, roi, kind, height, len, fpsRea
       for (const [k, sh] of [[1, 0], [1.12, 0], [1, -.06], [1, .06], [1.25, 0]]) { const r = await A.pose(im, { x: q.x + sh * s, y: q.y, s: s * k, a: q.a }); if (r.flag < .5) continue; poses[i] = r.pts; const rest = new Set(bad.keys()); rest.delete(i); if (!J.slips(poses, times, cam, o.height, rest).has(i)) { done = true; break; } } im.close();
       if (!done) poses[i] = g; bad.delete(i); fill.push({ i, neu: done }); say('Skelett prüfen', fill.length / (fill.length + bad.size)); chk(); } }
   const d = { frames: new Array(n), poses, times, cam, fill, opt: { height: o.height, len: o.len, kind: o.kind, hand: o.hand } }, tick = async (s, p) => { say(s, p); chk(); await pause(); };
-  const load = async (a, b) => { for (let i = 0; i < n; i++) if (i < a || i >= b) d.frames[i] = undefined; for (let i = a; i < b; i++) if (!d.frames[i]) { const im = await bmp(i); vid.g.drawImage(im, 0, 0); im.close(); d.frames[i] = A.yuv(vid.g, vid.W, vid.H); await tick('Bilder vorbereiten', (i - a) / (b - a)); } };
+  const load = async (a, b) => { for (let i = 0; i < n; i++) if (i < a || i >= b) d.frames[i] = undefined; const fehlt = []; for (let i = a; i < b; i++) if (!d.frames[i]) fehlt.push(i); let z = 0; const hier = async i => { const im = await bmp(i); vid.g.drawImage(im, 0, 0); im.close(); d.frames[i] = A.yuv(vid.g, vid.W, vid.H); }, fertigB = () => tick('Bilder vorbereiten', ++z / fehlt.length);
+    if (team) try { await Promise.all(fehlt.map(async i => { d.frames[i] = await team.ask({ art: 'yuv', blob: blobs[i], W: vid.W, H: vid.H }); await fertigB(); })); return; } catch (e) { if (e.message === 'STOPP') throw e; console.warn('Bilder ohne Arbeiter vorbereiten', e); z = 0; }
+    for (const i of fehlt) if (!d.frames[i]) { await hier(i); await fertigB(); } };
   let r; try { r = await J.analyze(d, load, tick); } finally { d.frames = null; }
   const res = J.pack(d, r); res.name = vid.name.replace(/\.[^.]+$/, ''); res.W = vid.W; res.H = vid.H; res.frame = i => bmp(i); res.fresh = true; return res;
 };
