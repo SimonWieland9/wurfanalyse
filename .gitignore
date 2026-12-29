@@ -1,0 +1,8 @@
+# Trainingsvideos und Auswertungen gehören nicht ins öffentliche Repo
+beispiele/
+*.mov
+*.MOV
+*.mp4
+*.MP4
+*.m4v
+.DS_Store
